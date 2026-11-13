@@ -1,0 +1,8 @@
+{
+  "name": "Low-Poly City Sandbox",
+  "description": "Procedural 3D low-poly sandbox city map generator with deterministic seeds, multi-theme lighting, jump pads, ramps, and first-person AABB movement.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
