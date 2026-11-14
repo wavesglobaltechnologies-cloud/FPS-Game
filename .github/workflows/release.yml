@@ -16,23 +16,21 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install dependencies
-        run: npm install && npm install -D @tauri-apps/cli@latest
+        run: bun install && bun add -d @tauri-apps/cli@latest
 
       - name: Initialize Rust backend
         run: |
           if (!(Test-Path "src-tauri/Cargo.toml")) {
             mkdir temp_tauri
             cd temp_tauri
-            npx tauri init --ci -A "FPS-Game" -W "FPS Game" -D "../dist" -P "http://localhost:5173" --before-dev-command "npm run dev" --before-build-command "npm run build"
+            bunx tauri init --ci -A "FPS-Game" -W "FPS Game" -D "../dist" -P "http://localhost:5173" --before-dev-command "bun run dev" --before-build-command "bun run build"
             cp -r src-tauri/src ../src-tauri/
             cp src-tauri/Cargo.toml ../src-tauri/
             cp src-tauri/build.rs ../src-tauri/
