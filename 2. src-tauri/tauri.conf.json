@@ -1,0 +1,24 @@
+{
+  "$schema": "https://tauri.app",
+  "productName": "FPS-Game",
+  "version": "1.0.0",
+  "identifier": "com.wavesglobal.fpsgame",
+  "build": {
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "FPS Game",
+        "width": 1280,
+        "height": 720,
+        "fullscreen": false
+      }
+    ]
+  },
+  "bundle": {
+    "active": true,
+    "targets": "nsis"
+  }
+}
