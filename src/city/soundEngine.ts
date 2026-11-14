@@ -1,4 +1,4 @@
-import type { WeaponId } from './types';
+import type { WeaponId, ZombieWeather } from './types';
 
 /**
  * Procedural Web Audio API sound synthesizer (zero external audio files).
@@ -10,6 +10,11 @@ export class ProceduralSoundEngine {
   private engineOsc: OscillatorNode | null = null;
   private engineGain: GainNode | null = null;
   private engineFilter: BiquadFilterNode | null = null;
+  private weatherNoiseSource: AudioBufferSourceNode | null = null;
+  private weatherRainFilter: BiquadFilterNode | null = null;
+  private weatherRainGain: GainNode | null = null;
+  private weatherWindFilter: BiquadFilterNode | null = null;
+  private weatherWindGain: GainNode | null = null;
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -543,6 +548,165 @@ export class ProceduralSoundEngine {
     this.engineGain.gain.setTargetAtTime(0.06 + clamped * 0.05, now, 0.08);
   }
 
+  public playFlashlightToggle(on: boolean) {
+    const ac = this.ensureContext();
+    if (!ac || !this.masterGain) return;
+    const now = ac.currentTime;
+    this.scheduleClick(ac, now, on ? 1420 : 960, 0.032, 0.16);
+    this.scheduleClick(ac, now + 0.028, on ? 1950 : 680, 0.024, 0.1);
+  }
+
+  public playZombieAttack(distance = 0) {
+    const ac = this.ensureContext();
+    if (!ac || !this.masterGain || !this.noiseBuffer) return;
+    const now = ac.currentTime;
+    const atten = Math.max(0.15, 1 - distance / 55);
+
+    const osc = ac.createOscillator();
+    const g = ac.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(195, now);
+    osc.frequency.exponentialRampToValueAtTime(72, now + 0.24);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.28 * atten, now + 0.025);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    osc.connect(g).connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.29);
+
+    const noise = ac.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const filter = ac.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1400, now);
+    filter.frequency.exponentialRampToValueAtTime(480, now + 0.22);
+    filter.Q.value = 1.6;
+    const ng = ac.createGain();
+    ng.gain.setValueAtTime(0.24 * atten, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    noise.connect(filter).connect(ng).connect(this.masterGain);
+    noise.start(now);
+    noise.stop(now + 0.25);
+  }
+
+  public playZombieDeath(distance = 0) {
+    const ac = this.ensureContext();
+    if (!ac || !this.masterGain) return;
+    const now = ac.currentTime;
+    const atten = Math.max(0.12, 1 - distance / 60);
+
+    const osc = ac.createOscillator();
+    const filter = ac.createBiquadFilter();
+    const g = ac.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(150, now);
+    osc.frequency.exponentialRampToValueAtTime(42, now + 0.42);
+    filter.type = 'lowpass';
+    filter.frequency.value = 520;
+    g.gain.setValueAtTime(0.22 * atten, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.44);
+    osc.connect(filter).connect(g).connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.46);
+  }
+
+  public playZombieGroan(distance = 0) {
+    const ac = this.ensureContext();
+    if (!ac || !this.masterGain) return;
+    const now = ac.currentTime;
+    const atten = Math.max(0.06, 1 - distance / 46);
+
+    const osc = ac.createOscillator();
+    const filter = ac.createBiquadFilter();
+    const g = ac.createGain();
+    osc.type = 'sawtooth';
+    const base = 78 + Math.random() * 28;
+    osc.frequency.setValueAtTime(base, now);
+    osc.frequency.linearRampToValueAtTime(base * 0.78, now + 0.55);
+    filter.type = 'bandpass';
+    filter.frequency.value = 340;
+    filter.Q.value = 2.4;
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.13 * atten, now + 0.1);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.58);
+    osc.connect(filter).connect(g).connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.6);
+  }
+
+  public playThunder() {
+    const ac = this.ensureContext();
+    if (!ac || !this.masterGain || !this.noiseBuffer) return;
+    const now = ac.currentTime;
+
+    const noise = ac.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const filter = ac.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(280, now);
+    filter.frequency.exponentialRampToValueAtTime(65, now + 1.35);
+
+    const g = ac.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.36, now + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 1.4);
+
+    noise.connect(filter).connect(g).connect(this.masterGain);
+    noise.start(now);
+    noise.stop(now + 1.42);
+  }
+
+  public updateWeatherAudio(active: boolean, weather: ZombieWeather, windStrength: number) {
+    if (!active || weather === 'clear') {
+      if (this.ctx) {
+        const now = this.ctx.currentTime;
+        this.weatherRainGain?.gain.setTargetAtTime(0, now, 0.25);
+        this.weatherWindGain?.gain.setTargetAtTime(0, now, 0.25);
+      }
+      return;
+    }
+
+    const ac = this.ensureContext();
+    if (!ac || !this.masterGain || !this.noiseBuffer) return;
+
+    if (!this.weatherNoiseSource) {
+      const src = ac.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.loop = true;
+
+      const rainFilter = ac.createBiquadFilter();
+      rainFilter.type = 'bandpass';
+      rainFilter.frequency.value = 1850;
+      rainFilter.Q.value = 0.55;
+      const rainGain = ac.createGain();
+      rainGain.gain.value = 0;
+
+      const windFilter = ac.createBiquadFilter();
+      windFilter.type = 'bandpass';
+      windFilter.frequency.value = 340;
+      windFilter.Q.value = 1.9;
+      const windGain = ac.createGain();
+      windGain.gain.value = 0;
+
+      src.connect(rainFilter).connect(rainGain).connect(this.masterGain);
+      src.connect(windFilter).connect(windGain).connect(this.masterGain);
+      src.start();
+
+      this.weatherNoiseSource = src;
+      this.weatherRainFilter = rainFilter;
+      this.weatherRainGain = rainGain;
+      this.weatherWindFilter = windFilter;
+      this.weatherWindGain = windGain;
+    }
+
+    const now = ac.currentTime;
+    const targetRain = weather === 'storm' ? 0.14 : 0.095;
+    const targetWind = weather === 'storm' ? 0.09 + Math.min(0.11, windStrength * 0.08) : 0.015;
+    this.weatherRainGain?.gain.setTargetAtTime(targetRain, now, 0.35);
+    this.weatherWindFilter?.frequency.setTargetAtTime(260 + windStrength * 240, now, 0.25);
+    this.weatherWindGain?.gain.setTargetAtTime(targetWind, now, 0.35);
+  }
+
   public dispose() {
     if (this.engineOsc) {
       try {
@@ -553,6 +717,18 @@ export class ProceduralSoundEngine {
       this.engineOsc = null;
       this.engineGain = null;
       this.engineFilter = null;
+    }
+    if (this.weatherNoiseSource) {
+      try {
+        this.weatherNoiseSource.stop();
+      } catch {
+        // ignore
+      }
+      this.weatherNoiseSource = null;
+      this.weatherRainFilter = null;
+      this.weatherRainGain = null;
+      this.weatherWindFilter = null;
+      this.weatherWindGain = null;
     }
     if (this.ctx) {
       this.ctx.close().catch(() => {});

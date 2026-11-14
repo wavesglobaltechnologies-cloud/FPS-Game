@@ -7,6 +7,7 @@ import type { ProceduralSoundEngine } from './soundEngine';
 import type {
   AABB,
   ExplosiveBarrelData,
+  GameMode,
   LoadoutConfig,
   PrimaryWeaponId,
   RampCollider,
@@ -14,6 +15,7 @@ import type {
   WeaponId,
 } from './types';
 import { createWeaponModel, WEAPONS, type BuiltWeaponModel } from './weapons';
+import type { ZombieManager } from './zombieManager';
 
 export interface WeaponSlotHud {
   id: WeaponId;
@@ -58,6 +60,7 @@ export interface CombatNetworkHooks {
   onAirdropClaim: (id: number, playerName: string) => void;
   onBarrelHit: (barrelId: number) => void;
   onNpcHit: (npcId: number, damage: number) => void;
+  onZombieHit?: (zombieId: number, damage: number) => void;
   onPlayerHit: (targetId: string, damage: number, weaponName: string, headshot: boolean) => void;
   onKillFeed: (killer: string, victim: string, weapon: string, headshot: boolean) => void;
 }
@@ -224,6 +227,8 @@ export class CombatSystem {
   private barrels: ExplosiveBarrelData[] = [];
   private supplyStations: SupplyStationData[] = [];
   private npcManager: NpcManager | null = null;
+  private zombieManager: ZombieManager | null = null;
+  private gameMode: GameMode = 'sandbox';
   private trafficColliders: AABB[] = [];
   private remotePlayers: RemotePlayersManager | null = null;
   private glooWalls: GlooWallManager | null = null;
@@ -348,6 +353,14 @@ export class CombatSystem {
 
   public setCityLifeEnabled(enabled: boolean) {
     this.cityLifeEnabled = enabled;
+  }
+
+  public setGameMode(mode: GameMode) {
+    this.gameMode = mode;
+  }
+
+  public setZombieManager(zm: ZombieManager | null) {
+    this.zombieManager = zm;
   }
 
   public setWorldContext(
@@ -660,6 +673,8 @@ export class CombatSystem {
     headshot: boolean
   ) {
     if (this.respawnTimer > 0 || this.health <= 0) return;
+    // Zero friendly fire in Zombie Mode: only zombies can hurt players
+    if (this.gameMode === 'zombie' && attackerName !== 'Zombie') return;
     this.health = Math.max(0, this.health - Math.round(amount));
     this.screenShake = Math.min(1.0, this.screenShake + 0.42);
     if (this.health <= 0) {
@@ -804,7 +819,7 @@ export class CombatSystem {
     }
 
     this.sound.playGunshot(spec.id, 0);
-    if (this.cityLifeEnabled) {
+    if (this.gameMode !== 'zombie' && this.cityLifeEnabled) {
       this.npcManager?.triggerPanic(this.camera.position.x, this.camera.position.z, 36);
     }
 
@@ -825,13 +840,21 @@ export class CombatSystem {
     }
 
     this._actorTargets.length = 0;
-    if (this.cityLifeEnabled && this.npcManager) {
-      const npcHits = this.npcManager.getHitMeshes();
-      for (let i = 0; i < npcHits.length; i++) this._actorTargets.push(npcHits[i]);
-    }
-    if (this.remotePlayers) {
-      const playerHits = this.remotePlayers.getHitMeshes();
-      for (let i = 0; i < playerHits.length; i++) this._actorTargets.push(playerHits[i]);
+    if (this.gameMode === 'zombie') {
+      // Zombie Mode: zero friendly fire (skip teammate meshes), shoot zombies only
+      if (this.zombieManager) {
+        const zHits = this.zombieManager.getHitMeshes();
+        for (let i = 0; i < zHits.length; i++) this._actorTargets.push(zHits[i]);
+      }
+    } else {
+      if (this.cityLifeEnabled && this.npcManager) {
+        const npcHits = this.npcManager.getHitMeshes();
+        for (let i = 0; i < npcHits.length; i++) this._actorTargets.push(npcHits[i]);
+      }
+      if (this.remotePlayers) {
+        const playerHits = this.remotePlayers.getHitMeshes();
+        for (let i = 0; i < playerHits.length; i++) this._actorTargets.push(playerHits[i]);
+      }
     }
 
     this._camRight.crossVectors(this._dir, this.camera.up).normalize();
@@ -909,6 +932,35 @@ export class CombatSystem {
             );
           }
           this.spawnImpactSparks(this._hitPoint, isHead ? 0xfbbf24 : 0xef4444, isHead ? 5 : 3);
+          if (isHead) scoredHead = true;
+          else scoredBody = true;
+        } else if (typeof ud.zombieId === 'number') {
+          const isHead = Boolean(ud.isHead);
+          const dmg = isHead ? Math.round(spec.damage * 2.5) : spec.damage;
+          const isAuth = this.netHooks ? this.netHooks.isAuthoritativeHost() : true;
+          const killed =
+            this.zombieManager?.damageZombie(ud.zombieId, dmg, this.sound, this.camera.position) ??
+            false;
+          if (!isAuth) {
+            this.netHooks?.onZombieHit?.(ud.zombieId, dmg);
+          }
+          if (killed) {
+            this.localKills += 1;
+            this.netHooks?.onKillFeed(
+              this.netHooks.getLocalName(),
+              'Zombie',
+              spec.name,
+              isHead
+            );
+          } else if (isHead) {
+            this.netHooks?.onKillFeed(
+              this.netHooks.getLocalName(),
+              'Zombie (Crit)',
+              spec.name,
+              true
+            );
+          }
+          this.spawnImpactSparks(this._hitPoint, isHead ? 0xfbbf24 : 0x84cc16, isHead ? 5 : 3);
           if (isHead) scoredHead = true;
           else scoredBody = true;
         }
@@ -1045,7 +1097,21 @@ export class CombatSystem {
       });
     }
 
-    if (this.cityLifeEnabled) {
+    if (this.gameMode === 'zombie') {
+      if (dealsAuthoritativeDamage) {
+        const zKills =
+          this.zombieManager?.damageInRadius(
+            pos.x,
+            pos.y,
+            pos.z,
+            radius,
+            maxDmg,
+            this.sound,
+            this.camera.position
+          ) ?? 0;
+        if (zKills > 0) this.localKills += zKills;
+      }
+    } else if (this.cityLifeEnabled) {
       if (dealsAuthoritativeDamage) {
         const npcKills = this.npcManager?.damageInRadius(pos.x, pos.y, pos.z, radius, maxDmg) ?? 0;
         if (npcKills > 0) this.localKills += npcKills;
@@ -1054,7 +1120,7 @@ export class CombatSystem {
       }
     }
 
-    if (this.respawnTimer <= 0 && distToPlayer < radius * 0.72) {
+    if (this.gameMode !== 'zombie' && this.respawnTimer <= 0 && distToPlayer < radius * 0.72) {
       const dmg = Math.round(45 * (1 - distToPlayer / (radius * 0.72)));
       if (dmg > 0) {
         this.health = Math.max(0, this.health - dmg);

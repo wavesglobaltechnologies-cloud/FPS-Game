@@ -1,5 +1,8 @@
 import type * as THREE from 'three';
 
+export type GameMode = 'sandbox' | 'zombie';
+export type ZombieWeather = 'clear' | 'rain' | 'storm';
+
 export type CityTheme = 'Downtown Day' | 'Cyberpunk Night' | 'Desert Outpost';
 
 export const CITY_THEMES: readonly CityTheme[] = [

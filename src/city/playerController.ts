@@ -29,6 +29,7 @@ export interface PlayerCombatCallbacks {
   onHonkHorn: () => void;
   onTriggerEmote: () => void;
   onToggleMic: () => void;
+  onToggleFlashlight?: () => void;
 }
 
 const PLAYER_RADIUS = 0.45;
@@ -221,6 +222,8 @@ export class FirstPersonPlayerController {
       this.combatCallbacks?.onTriggerEmote();
     } else if (e.code === 'KeyV' && !e.repeat) {
       this.combatCallbacks?.onToggleMic();
+    } else if (e.code === 'KeyL' && !e.repeat && activePlay) {
+      this.combatCallbacks?.onToggleFlashlight?.();
     } else if (e.code === 'KeyR' && !e.repeat && activePlay) {
       this.combatCallbacks?.onReload();
     } else if (e.code === 'KeyG' && !e.repeat && activePlay) {

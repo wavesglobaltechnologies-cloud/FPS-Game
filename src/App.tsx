@@ -3,11 +3,14 @@ import {
   Bomb,
   Car,
   Check,
+  CloudRain,
   Copy,
   Flame,
+  Flashlight,
   Link2,
   Mic,
   MicOff,
+  Moon,
   Package,
   Play,
   RefreshCw,
@@ -17,6 +20,7 @@ import {
   Skull,
   Sparkles,
   Users,
+  Wind,
   X,
 } from 'lucide-react';
 import type { CombatHudSnapshot } from './city/combatSystem';
@@ -28,6 +32,7 @@ import {
   type CharacterAppearance,
   type CityStats,
   type CityTheme,
+  type GameMode,
   type KillFeedItem,
   type LoadoutConfig,
   type MultiplayerStatusSnapshot,
@@ -54,6 +59,7 @@ export default function App() {
   const [seed, setSeed] = useState<number>(DEFAULT_SEED);
   const [seedInput, setSeedInput] = useState<string>(String(DEFAULT_SEED));
   const [theme, setTheme] = useState<CityTheme>('Downtown Day');
+  const [gameMode, setGameMode] = useState<GameMode>('sandbox');
   const [isLocked, setIsLocked] = useState<boolean>(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(true);
   const [isReady, setIsReady] = useState<boolean>(false);
@@ -128,6 +134,10 @@ export default function App() {
   });
 
   const [extraHud, setExtraHud] = useState<ExtraHudSnapshot>({
+    gameMode: 'sandbox',
+    weather: 'clear',
+    flashlightOn: false,
+    activeZombies: 0,
     nearVehicleKind: null,
     isDriving: false,
     drivingSpeed: 0,
@@ -173,11 +183,17 @@ export default function App() {
     setKillFeed((prev) => [item, ...prev].slice(0, 4));
   }, []);
 
-  const handleRemoteMapSync = useCallback((newSeed: number, newTheme: CityTheme) => {
-    setSeed(newSeed);
-    setSeedInput(String(newSeed));
-    setTheme(newTheme);
-  }, []);
+  const handleRemoteMapSync = useCallback(
+    (newSeed: number, newTheme: CityTheme, newMode?: GameMode) => {
+      setSeed(newSeed);
+      setSeedInput(String(newSeed));
+      setTheme(newTheme);
+      if (newMode) {
+        setGameMode(newMode);
+      }
+    },
+    []
+  );
 
   const handleOpenLoadout = useCallback(() => {
     setSettingsOpen(false);
@@ -203,7 +219,7 @@ export default function App() {
     const nextSeed = Math.floor(1000 + Math.random() * 90000);
     setSeed(nextSeed);
     setSeedInput(String(nextSeed));
-    viewportRef.current?.broadcastMapConfig(nextSeed, theme);
+    viewportRef.current?.broadcastMapConfig(nextSeed, theme, gameMode);
   };
 
   const handleSeedSubmit = (e: FormEvent) => {
@@ -213,13 +229,18 @@ export default function App() {
       const normalized = Math.abs(parsed) % 1000000;
       setSeed(normalized);
       setSeedInput(String(normalized));
-      viewportRef.current?.broadcastMapConfig(normalized, theme);
+      viewportRef.current?.broadcastMapConfig(normalized, theme, gameMode);
     }
   };
 
   const handleThemeChange = (nextTheme: CityTheme) => {
     setTheme(nextTheme);
-    viewportRef.current?.broadcastMapConfig(seed, nextTheme);
+    viewportRef.current?.broadcastMapConfig(seed, nextTheme, gameMode);
+  };
+
+  const handleModeChange = (nextMode: GameMode) => {
+    setGameMode(nextMode);
+    viewportRef.current?.broadcastMapConfig(seed, theme, nextMode);
   };
 
   const handleCopyRoom = async () => {
@@ -274,6 +295,7 @@ export default function App() {
         ref={viewportRef}
         seed={seed}
         theme={theme}
+        gameMode={gameMode}
         loadout={loadout}
         playerName={playerName}
         appearance={appearance}
@@ -335,10 +357,17 @@ export default function App() {
           {/* Top-Left: Player Profile Card + Suit/Visor Swatches */}
           <div className="pointer-events-auto border-l-4 border-amber-400 border-y border-r border-white/15 bg-slate-950/90 p-3 shadow-2xl">
             <div className="flex items-center justify-between gap-2 mb-2">
-              <span className="inline-flex items-center gap-1 bg-amber-500/20 border border-amber-400/50 px-2 py-0.5 text-[10px] font-display font-bold tracking-widest uppercase text-amber-300">
-                <Flame className="w-3 h-3 text-amber-400" />
-                Ranked Sandbox
-              </span>
+              {gameMode === 'zombie' ? (
+                <span className="inline-flex items-center gap-1 bg-rose-500/20 border border-rose-400/50 px-2 py-0.5 text-[10px] font-display font-bold tracking-widest uppercase text-rose-300">
+                  <Skull className="w-3 h-3 text-rose-400" />
+                  Zombie Night · Co-op
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 bg-amber-500/20 border border-amber-400/50 px-2 py-0.5 text-[10px] font-display font-bold tracking-widest uppercase text-amber-300">
+                  <Flame className="w-3 h-3 text-amber-400" />
+                  Ranked Sandbox
+                </span>
+              )}
               <span className="font-mono-num text-[11px] font-bold text-slate-200">
                 KILLS: <span className="text-amber-400">{combatHud.kills}</span>
               </span>
@@ -565,10 +594,38 @@ export default function App() {
             </button>
           </div>
 
-          {/* Bottom-Right: Slanted Glowing Free Fire DEPLOY / PLAY CTA */}
+          {/* Bottom-Right: Mode Switcher + Slanted Glowing DEPLOY / PLAY CTA */}
           <div className="pointer-events-auto flex flex-col items-end gap-2">
+            {/* Quick Mode Selector (Sandbox BR vs Zombie Night) */}
+            <div className="grid grid-cols-2 border border-white/20 bg-slate-950/92 p-0.5 shadow-xl">
+              <button
+                type="button"
+                onClick={() => handleModeChange('sandbox')}
+                className={`flex items-center justify-center gap-1.5 px-3 py-1.5 font-display text-[10px] font-black tracking-wider uppercase transition-colors ${
+                  gameMode === 'sandbox'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Flame className="w-3 h-3" />
+                Sandbox BR
+              </button>
+              <button
+                type="button"
+                onClick={() => handleModeChange('zombie')}
+                className={`flex items-center justify-center gap-1.5 px-3 py-1.5 font-display text-[10px] font-black tracking-wider uppercase transition-colors ${
+                  gameMode === 'zombie'
+                    ? 'bg-rose-500 text-white shadow-[0_0_12px_rgba(244,63,94,0.6)]'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Skull className="w-3 h-3" />
+                Zombie Night
+              </button>
+            </div>
+
             <div className="hidden sm:flex items-center gap-2 bg-slate-950/80 border border-white/10 px-2.5 py-1 text-[10px] font-tactical tracking-wider uppercase text-slate-300">
-              <span>{theme}</span>
+              <span>{gameMode === 'zombie' ? 'Night Only · No Friendly Fire' : theme}</span>
               <span className="text-slate-600">|</span>
               <span className="font-mono-num">SEED {seed}</span>
             </div>
@@ -576,11 +633,15 @@ export default function App() {
             <button
               type="button"
               onClick={handleDeployPlay}
-              className="group relative -skew-x-10 border-2 border-yellow-200/80 bg-gradient-to-r from-orange-600 via-amber-500 to-yellow-400 hover:from-orange-500 hover:to-yellow-300 px-8 py-3.5 sm:px-10 sm:py-4 shadow-[0_0_28px_rgba(255,153,0,0.55)] active:scale-95 transition-all"
+              className={`group relative -skew-x-10 border-2 px-8 py-3.5 sm:px-10 sm:py-4 active:scale-95 transition-all ${
+                gameMode === 'zombie'
+                  ? 'border-rose-200/80 bg-gradient-to-r from-rose-700 via-rose-500 to-amber-500 hover:from-rose-600 hover:to-amber-400 shadow-[0_0_28px_rgba(244,63,94,0.55)]'
+                  : 'border-yellow-200/80 bg-gradient-to-r from-orange-600 via-amber-500 to-yellow-400 hover:from-orange-500 hover:to-yellow-300 shadow-[0_0_28px_rgba(255,153,0,0.55)]'
+              }`}
             >
               <span className="flex skew-x-10 items-center gap-2.5 font-display text-base sm:text-xl font-black tracking-widest uppercase text-slate-950">
                 <Play className="w-5 h-5 fill-slate-950" />
-                DEPLOY / PLAY
+                {gameMode === 'zombie' ? 'SURVIVE NIGHT' : 'DEPLOY / PLAY'}
               </span>
             </button>
           </div>
@@ -605,10 +666,41 @@ export default function App() {
               </div>
 
               <div className="space-y-4">
+                {/* Match Mode Selector */}
+                <div>
+                  <label className="block text-[11px] font-tactical uppercase tracking-wider text-slate-400 mb-1.5">
+                    Game Mode
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleModeChange('sandbox')}
+                      className={`px-2 py-2 text-[11px] font-tactical font-bold uppercase border transition-colors ${
+                        gameMode === 'sandbox'
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                          : 'border-white/15 bg-slate-900 text-slate-300 hover:border-white/30'
+                      }`}
+                    >
+                      Sandbox BR (Traffic & PvP)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleModeChange('zombie')}
+                      className={`px-2 py-2 text-[11px] font-tactical font-bold uppercase border transition-colors ${
+                        gameMode === 'zombie'
+                          ? 'border-rose-400 bg-rose-500/25 text-rose-200'
+                          : 'border-white/15 bg-slate-900 text-slate-300 hover:border-white/30'
+                      }`}
+                    >
+                      Zombie Night (Co-op)
+                    </button>
+                  </div>
+                </div>
+
                 {/* Theme Selector */}
                 <div>
                   <label className="block text-[11px] font-tactical uppercase tracking-wider text-slate-400 mb-1.5">
-                    City Environment Theme
+                    City Layout Theme {gameMode === 'zombie' ? '(Night Lighting Locked)' : ''}
                   </label>
                   <div className="grid grid-cols-3 gap-1.5">
                     {CITY_THEMES.map((t) => (
@@ -889,6 +981,49 @@ export default function App() {
             )}
           </div>
 
+          {/* Zombie Mode: Weather, Horde, Zero Friendly Fire & Flashlight Status */}
+          {gameMode === 'zombie' && (
+            <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+              <div className="flex items-center gap-1.5 border border-rose-400/50 bg-slate-950/85 px-2.5 py-1 text-[10px] font-tactical font-bold uppercase tracking-wider text-rose-200">
+                <Skull className="w-3 h-3 text-rose-400" />
+                <span>Horde: {extraHud.activeZombies}</span>
+                <span className="text-slate-600">·</span>
+                <span className="text-emerald-300">No Friendly Fire</span>
+              </div>
+
+              <div className="flex items-center gap-1.5 border border-sky-400/40 bg-slate-950/85 px-2.5 py-1 text-[10px] font-tactical font-bold uppercase tracking-wider text-sky-200">
+                {extraHud.weather === 'storm' ? (
+                  <Wind className="w-3 h-3 text-sky-300" />
+                ) : extraHud.weather === 'rain' ? (
+                  <CloudRain className="w-3 h-3 text-sky-300" />
+                ) : (
+                  <Moon className="w-3 h-3 text-indigo-300" />
+                )}
+                <span>
+                  {extraHud.weather === 'storm'
+                    ? 'Heavy Winds + Rain'
+                    : extraHud.weather === 'rain'
+                      ? 'Night Rain'
+                      : 'Dark Night'}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => viewportRef.current?.touchFlashlight()}
+                className={`flex items-center gap-1.5 border px-2.5 py-1 text-[10px] font-tactical font-bold uppercase tracking-wider transition-colors ${
+                  extraHud.flashlightOn
+                    ? 'border-amber-400 bg-amber-500/25 text-amber-200'
+                    : 'border-white/20 bg-slate-950/85 text-slate-400'
+                }`}
+              >
+                <Flashlight className="w-3 h-3" />
+                <span>Light: {extraHud.flashlightOn ? 'ON' : 'OFF'}</span>
+                {!isTouchDevice && <span className="text-[9px] text-slate-400">[L]</span>}
+              </button>
+            </div>
+          )}
+
           {/* Subtle Airdrop Timer / Golden Crate Active Indicator */}
           <div
             className={`flex items-center gap-1.5 border px-2.5 py-1 text-[10px] font-tactical font-bold uppercase tracking-wider ${
@@ -1004,7 +1139,7 @@ export default function App() {
             </div>
           )}
 
-          {extraHud.isDriving && (
+          {gameMode !== 'zombie' && extraHud.isDriving && (
             <div className="flex items-center gap-2 border border-amber-400/60 bg-slate-950/90 px-3 py-1 text-xs font-tactical font-bold uppercase tracking-wider text-amber-200 shadow-lg">
               <Car className="w-3.5 h-3.5 text-amber-400" />
               <span>
@@ -1013,7 +1148,7 @@ export default function App() {
             </div>
           )}
 
-          {!extraHud.isDriving && extraHud.nearVehicleKind && (
+          {gameMode !== 'zombie' && !extraHud.isDriving && extraHud.nearVehicleKind && (
             <div className="flex items-center gap-1.5 border border-cyan-400/60 bg-slate-950/90 px-3 py-1 text-xs font-tactical font-bold uppercase tracking-wider text-cyan-200 shadow-lg">
               <Car className="w-3.5 h-3.5 text-cyan-400" />
               <span>Press [F] to Drive {extraHud.nearVehicleKind}</span>
@@ -1135,7 +1270,9 @@ export default function App() {
             </div>
 
             <div className="border border-white/10 bg-slate-950/80 px-2.5 py-1 font-tactical text-[10px] tracking-wider uppercase text-slate-300">
-              RMB Scope · Q Shield · F Car · B Emote · V Mic · R Reload · G Frag · ESC Lobby
+              {gameMode === 'zombie'
+                ? 'RMB Scope · L Flashlight · Q Shield · B Emote · V Mic · R Reload · G Frag · ESC Lobby'
+                : 'RMB Scope · Q Shield · F Car · B Emote · V Mic · R Reload · G Frag · ESC Lobby'}
             </div>
           </div>
         )}
@@ -1143,6 +1280,8 @@ export default function App() {
         {/* MOBILE TOUCH CONTROLS (Rendered only when actively playing on touch devices) */}
         {isTouchDevice && (
           <TouchControls
+            gameMode={gameMode}
+            flashlightOn={extraHud.flashlightOn}
             isAds={combatHud.isAds}
             glooCharges={combatHud.glooCharges}
             nearVehicle={extraHud.nearVehicleKind !== null}
@@ -1158,6 +1297,7 @@ export default function App() {
             onToggleVehicle={() => viewportRef.current?.touchVehicle()}
             onHorn={() => viewportRef.current?.touchHorn()}
             onEmote={() => viewportRef.current?.touchEmote()}
+            onToggleFlashlight={() => viewportRef.current?.touchFlashlight()}
           />
         )}
       </div>

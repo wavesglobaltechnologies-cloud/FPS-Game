@@ -7,10 +7,12 @@ import type {
 import type { RemotePlayerState } from './remotePlayersManager';
 import type {
   CityTheme,
+  GameMode,
   KillFeedItem,
   MultiplayerStatusSnapshot,
   RoomMemberInfo,
   WeaponId,
+  ZombieWeather,
 } from './types';
 
 const SOLDIER_COLORS = [
@@ -41,9 +43,15 @@ const PEER_OPTIONS: Record<string, unknown> = {
 
 export interface MultiplayerCallbacks {
   onStatusChange: (status: MultiplayerStatusSnapshot) => void;
-  onMapConfigSync: (seed: number, theme: CityTheme) => void;
+  onMapConfigSync: (seed: number, theme: CityTheme, gameMode?: GameMode) => void;
   onRemotePlayersSync: (players: RemotePlayerState[]) => void;
-  onWorldSync: (trafficStates: number[], npcStates: number[]) => void;
+  onWorldSync: (
+    trafficStates: number[],
+    npcStates: number[],
+    zombieStates?: number[],
+    weather?: ZombieWeather,
+    windStrength?: number
+  ) => void;
   onRemoteShotFx: (
     shooterId: string,
     start: [number, number, number],
@@ -60,6 +68,7 @@ export interface MultiplayerCallbacks {
   ) => void;
   onRemoteBarrelHit: (barrelId: number) => void;
   onRemoteNpcHit: (npcId: number, damage: number) => void;
+  onRemoteZombieHit?: (zombieId: number, damage: number) => void;
   onRemoteGlooWall: (id: string, x: number, y: number, z: number, yaw: number) => void;
   onRemoteVehicleClaim: (vehicleId: number, peerId: string | null) => void;
   onRemoteVehicleDrive: (
@@ -83,11 +92,12 @@ type NetPacket =
       assignedColor: string;
       seed: number;
       theme: CityTheme;
+      gameMode?: GameMode;
       deadBarrels: number[];
       hostVoicePeerId?: string;
     }
   | { type: 'room_full' }
-  | { type: 'map_config'; seed: number; theme: CityTheme }
+  | { type: 'map_config'; seed: number; theme: CityTheme; gameMode?: GameMode }
   | { type: 'player_state'; state: RemotePlayerState }
   | {
       type: 'players_roster';
@@ -95,7 +105,14 @@ type NetPacket =
       states: RemotePlayerState[];
       voiceMap?: Record<string, string>;
     }
-  | { type: 'world_sync'; traffic: number[]; npcs: number[] }
+  | {
+      type: 'world_sync';
+      traffic: number[];
+      npcs: number[];
+      zombies?: number[];
+      weather?: ZombieWeather;
+      wind?: number;
+    }
   | {
       type: 'shot_fx';
       shooterId: string;
@@ -107,6 +124,7 @@ type NetPacket =
   | { type: 'rocket_fx'; start: [number, number, number]; dir: [number, number, number] }
   | { type: 'barrel_hit'; barrelId: number }
   | { type: 'npc_hit'; npcId: number; damage: number }
+  | { type: 'zombie_hit'; zombieId: number; damage: number }
   | { type: 'gloo_wall'; id: string; x: number; y: number; z: number; yaw: number }
   | { type: 'vehicle_claim'; vehicleId: number; peerId: string | null }
   | {
@@ -279,6 +297,7 @@ export class MultiplayerManager {
 
   private currentSeed: number;
   private currentTheme: CityTheme;
+  private currentGameMode: GameMode;
   private deadBarrels = new Set<number>();
   private syncTimer = 0;
   private worldSyncTimer = 0;
@@ -302,15 +321,18 @@ export class MultiplayerManager {
     speed: 0,
     emoteTime: 0,
     inVehicle: false,
+    flashlightOn: false,
   };
 
   constructor(
     initialSeed: number,
     initialTheme: CityTheme,
+    initialGameMode: GameMode,
     callbacks: MultiplayerCallbacks
   ) {
     this.currentSeed = initialSeed;
     this.currentTheme = initialTheme;
+    this.currentGameMode = initialGameMode;
     this.callbacks = callbacks;
     this.startHosting();
   }
@@ -513,6 +535,7 @@ export class MultiplayerManager {
               assignedColor,
               seed: this.currentSeed,
               theme: this.currentTheme,
+              gameMode: this.currentGameMode,
               deadBarrels: Array.from(this.deadBarrels),
               hostVoicePeerId: this.getVoicePeerId(),
             },
@@ -587,6 +610,7 @@ export class MultiplayerManager {
             assignedColor,
             seed: this.currentSeed,
             theme: this.currentTheme,
+            gameMode: this.currentGameMode,
             deadBarrels: Array.from(this.deadBarrels),
             hostVoicePeerId: this.getVoicePeerId(),
           };
@@ -777,6 +801,7 @@ export class MultiplayerManager {
         assignedColor,
         seed: this.currentSeed,
         theme: this.currentTheme,
+        gameMode: this.currentGameMode,
         deadBarrels: Array.from(this.deadBarrels),
         hostVoicePeerId: this.getVoicePeerId(),
       };
@@ -863,6 +888,8 @@ export class MultiplayerManager {
       this.broadcastFromHost(pkt, senderId);
     } else if (pkt.type === 'npc_hit') {
       this.callbacks.onRemoteNpcHit(pkt.npcId, pkt.damage);
+    } else if (pkt.type === 'zombie_hit') {
+      this.callbacks.onRemoteZombieHit?.(pkt.zombieId, pkt.damage);
     } else if (pkt.type === 'gloo_wall') {
       this.callbacks.onRemoteGlooWall(pkt.id, pkt.x, pkt.y, pkt.z, pkt.yaw);
       this.broadcastFromHost(pkt, senderId);
@@ -882,6 +909,9 @@ export class MultiplayerManager {
       this.callbacks.onRemoteAirdropClaim(pkt.id, pkt.playerName);
       this.broadcastFromHost(pkt, senderId);
     } else if (pkt.type === 'damage_player') {
+      if (this.currentGameMode === 'zombie' && pkt.attackerName !== 'Zombie') {
+        return;
+      }
       if (pkt.targetId === this.localId) {
         this.callbacks.onLocalDamage(
           pkt.amount,
@@ -1392,7 +1422,10 @@ export class MultiplayerManager {
       }
       this.currentSeed = pkt.seed;
       this.currentTheme = pkt.theme;
-      this.callbacks.onMapConfigSync(pkt.seed, pkt.theme);
+      if (pkt.gameMode) {
+        this.currentGameMode = pkt.gameMode;
+      }
+      this.callbacks.onMapConfigSync(pkt.seed, pkt.theme, pkt.gameMode);
       for (const bId of pkt.deadBarrels) {
         this.callbacks.onRemoteBarrelHit(bId);
       }
@@ -1403,8 +1436,11 @@ export class MultiplayerManager {
     if (pkt.type === 'map_config') {
       this.currentSeed = pkt.seed;
       this.currentTheme = pkt.theme;
+      if (pkt.gameMode) {
+        this.currentGameMode = pkt.gameMode;
+      }
       this.deadBarrels.clear();
-      this.callbacks.onMapConfigSync(pkt.seed, pkt.theme);
+      this.callbacks.onMapConfigSync(pkt.seed, pkt.theme, pkt.gameMode);
       return;
     }
 
@@ -1427,7 +1463,7 @@ export class MultiplayerManager {
     }
 
     if (pkt.type === 'world_sync') {
-      this.callbacks.onWorldSync(pkt.traffic, pkt.npcs);
+      this.callbacks.onWorldSync(pkt.traffic, pkt.npcs, pkt.zombies, pkt.weather, pkt.wind);
       return;
     }
 
@@ -1505,12 +1541,20 @@ export class MultiplayerManager {
     this.localState.visorColor = visorColor;
   }
 
-  public broadcastMapConfig(seed: number, theme: CityTheme) {
+  public broadcastMapConfig(seed: number, theme: CityTheme, gameMode?: GameMode) {
     this.currentSeed = seed;
     this.currentTheme = theme;
+    if (gameMode) {
+      this.currentGameMode = gameMode;
+    }
     this.deadBarrels.clear();
     if (this.mode === 'host') {
-      this.broadcastFromHost({ type: 'map_config', seed, theme });
+      this.broadcastFromHost({
+        type: 'map_config',
+        seed,
+        theme,
+        gameMode: this.currentGameMode,
+      });
     }
   }
 
@@ -1604,12 +1648,32 @@ export class MultiplayerManager {
     }
   }
 
+  public sendZombieHit(zombieId: number, damage: number) {
+    if (this.mode === 'client') {
+      this.sendFromClient({ type: 'zombie_hit', zombieId, damage });
+    }
+  }
+
+  public sendZombieDamageToPlayer(targetId: string, damage: number) {
+    if (this.mode !== 'host') return;
+    const pkt: NetPacket = {
+      type: 'damage_player',
+      targetId,
+      amount: damage,
+      attackerName: 'Zombie',
+      weaponName: 'Claws',
+      headshot: false,
+    };
+    this.sendDirectFromHost(targetId, pkt);
+  }
+
   public sendDamagePlayer(
     targetId: string,
     amount: number,
     weaponName: string,
     headshot: boolean
   ) {
+    if (this.currentGameMode === 'zombie') return;
     const pkt: NetPacket = {
       type: 'damage_player',
       targetId,
@@ -1649,7 +1713,13 @@ export class MultiplayerManager {
   public update(
     dt: number,
     localSnapshot: Omit<RemotePlayerState, 'id' | 'name' | 'color'>,
-    exportWorld?: () => { traffic: number[]; npcs: number[] }
+    exportWorld?: () => {
+      traffic: number[];
+      npcs: number[];
+      zombies?: number[];
+      weather?: ZombieWeather;
+      wind?: number;
+    }
   ) {
     this.localState = {
       ...localSnapshot,
@@ -1676,8 +1746,15 @@ export class MultiplayerManager {
       this.worldSyncTimer += dt;
       if (this.worldSyncTimer >= 0.1) {
         this.worldSyncTimer = 0;
-        const { traffic, npcs } = exportWorld();
-        this.broadcastFromHost({ type: 'world_sync', traffic, npcs });
+        const { traffic, npcs, zombies, weather, wind } = exportWorld();
+        this.broadcastFromHost({
+          type: 'world_sync',
+          traffic,
+          npcs,
+          zombies,
+          weather,
+          wind,
+        });
       }
     }
   }

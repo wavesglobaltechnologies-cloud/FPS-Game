@@ -19,6 +19,7 @@ export interface RemotePlayerState {
   speed: number;
   emoteTime?: number;
   inVehicle?: boolean;
+  flashlightOn?: boolean;
 }
 
 export interface SoldierRig {
@@ -30,6 +31,7 @@ export interface SoldierRig {
   leftLeg: THREE.Mesh;
   rightLeg: THREE.Mesh;
   weaponAnchor: THREE.Group;
+  flashlightGroup: THREE.Group;
   armorMat: THREE.MeshStandardMaterial;
   visorMat: THREE.MeshStandardMaterial;
   activeWeaponModel: BuiltWeaponModel | null;
@@ -58,6 +60,7 @@ interface RemoteSoldierVisual extends SoldierRig {
   speed: number;
   emoteTime: number;
   inVehicle: boolean;
+  flashlightOn: boolean;
   walkPhase: number;
   deathAnim: number;
   optimisticDeadLockTimer: number;
@@ -106,6 +109,11 @@ export class RemotePlayersManager {
   private limbGeo: THREE.BoxGeometry;
   private bodyHitGeo: THREE.BoxGeometry;
   private headHitGeo: THREE.BoxGeometry;
+  private flashlightBodyGeo: THREE.CylinderGeometry;
+  private flashlightBeamGeo: THREE.ConeGeometry;
+  private flashlightBodyMat: THREE.MeshStandardMaterial;
+  private flashlightLensMat: THREE.MeshBasicMaterial;
+  private flashlightBeamMat: THREE.MeshBasicMaterial;
 
   constructor(THREE_MOD: typeof import('three')) {
     this.THREE = THREE_MOD;
@@ -129,12 +137,37 @@ export class RemotePlayersManager {
     this.bodyHitGeo = trackGeo(new THREE_MOD.BoxGeometry(0.7, 1.24, 0.52));
     this.headHitGeo = trackGeo(new THREE_MOD.BoxGeometry(0.44, 0.44, 0.44));
 
+    this.flashlightBodyGeo = trackGeo(new THREE_MOD.CylinderGeometry(0.035, 0.03, 0.18, 8));
+    this.flashlightBeamGeo = trackGeo(new THREE_MOD.ConeGeometry(1.5, 11.5, 12, 1, true));
+    this.flashlightBeamGeo.translate(0, -5.75, 0);
+
     this.hitMat = new THREE_MOD.MeshBasicMaterial({
       transparent: true,
       opacity: 0,
       depthWrite: false,
     });
-    this.sharedMats.push(this.hitMat);
+    this.flashlightBodyMat = new THREE_MOD.MeshStandardMaterial({
+      color: 0x1e293b,
+      roughness: 0.45,
+      metalness: 0.6,
+    });
+    this.flashlightLensMat = new THREE_MOD.MeshBasicMaterial({
+      color: 0xfff3c4,
+    });
+    this.flashlightBeamMat = new THREE_MOD.MeshBasicMaterial({
+      color: 0xfff3c4,
+      transparent: true,
+      opacity: 0.13,
+      depthWrite: false,
+      side: THREE_MOD.DoubleSide,
+      blending: THREE_MOD.AdditiveBlending,
+    });
+    this.sharedMats.push(
+      this.hitMat,
+      this.flashlightBodyMat,
+      this.flashlightLensMat,
+      this.flashlightBeamMat
+    );
   }
 
   public getGroup(): THREE.Group {
@@ -143,6 +176,16 @@ export class RemotePlayersManager {
 
   public getHitMeshes(): THREE.Mesh[] {
     return this.hitMeshes;
+  }
+
+  public getAliveTargets(): Array<{ id: string; x: number; y: number; z: number }> {
+    const out: Array<{ id: string; x: number; y: number; z: number }> = [];
+    for (const s of this.soldiers.values()) {
+      if (s.hp > 0) {
+        out.push({ id: s.id, x: s.curPos.x, y: s.curPos.y, z: s.curPos.z });
+      }
+    }
+    return out;
   }
 
   public createStandaloneSoldierRig(
@@ -218,6 +261,22 @@ export class RemotePlayersManager {
     const weaponAnchor = new this.THREE.Group();
     weaponAnchor.position.set(-0.08, -0.05, 0.44);
     rightArmPivot.add(weaponAnchor);
+
+    const flashlightGroup = new this.THREE.Group();
+    flashlightGroup.position.set(-0.24, 1.24, 0.24);
+    const flBody = new this.THREE.Mesh(this.flashlightBodyGeo, this.flashlightBodyMat);
+    flBody.rotation.x = Math.PI / 2;
+    const flLens = new this.THREE.Mesh(this.flashlightBodyGeo, this.flashlightLensMat);
+    flLens.rotation.x = Math.PI / 2;
+    flLens.scale.set(0.85, 0.12, 0.85);
+    flLens.position.z = 0.095;
+    const flBeam = new this.THREE.Mesh(this.flashlightBeamGeo, this.flashlightBeamMat);
+    flBeam.rotation.x = -Math.PI / 2;
+    flBeam.position.z = 0.12;
+    flashlightGroup.add(flBody, flLens, flBeam);
+    flashlightGroup.visible = false;
+    bodyRoot.add(flashlightGroup);
+
     bodyRoot.add(rightArmPivot);
 
     const leftLeg = new this.THREE.Mesh(this.limbGeo, darkMat);
@@ -239,6 +298,7 @@ export class RemotePlayersManager {
       leftLeg,
       rightLeg,
       weaponAnchor,
+      flashlightGroup,
       armorMat,
       visorMat,
       activeWeaponModel: null,
@@ -373,11 +433,14 @@ export class RemotePlayersManager {
       speed: state.speed,
       emoteTime: state.emoteTime ?? 0,
       inVehicle: Boolean(state.inVehicle),
+      flashlightOn: Boolean(state.flashlightOn),
       walkPhase: 0,
       deathAnim: state.hp <= 0 ? 1 : 0,
       optimisticDeadLockTimer: 0,
       lastTagKey: '',
     };
+
+    rig.flashlightGroup.visible = soldier.flashlightOn;
 
     this.drawNametag(soldier);
     if (state.hp <= 0 || soldier.inVehicle) {
@@ -468,6 +531,8 @@ export class RemotePlayersManager {
         s.isAds = st.isAds;
         s.speed = st.speed;
         s.emoteTime = st.emoteTime ?? 0;
+        s.flashlightOn = Boolean(st.flashlightOn);
+        s.flashlightGroup.visible = s.flashlightOn;
         if (s.weaponId !== st.weaponId) {
           this.equipRigWeapon(s, st.weaponId);
         }
@@ -556,6 +621,7 @@ export class RemotePlayersManager {
       s.rightArmPivot.rotation.z = 0;
       s.headGroup.rotation.x = -s.targetPitch * 0.65;
       s.rightArmPivot.rotation.x = -s.targetPitch * 0.7;
+      s.flashlightGroup.rotation.x = s.targetPitch * 0.7;
       s.weaponAnchor.position.x = s.isAds ? -0.22 : -0.08;
 
       if (s.speed > 0.35) {

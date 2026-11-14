@@ -22,13 +22,21 @@ import type {
   CityBuildResult,
   CityStats,
   CityTheme,
+  GameMode,
   KillFeedItem,
   LoadoutConfig,
   MultiplayerStatusSnapshot,
+  ZombieWeather,
 } from '../city/types';
+import { WeatherSystem } from '../city/weatherSystem';
+import { ZombieManager, type ZombieTarget } from '../city/zombieManager';
 import { loadThreeFromCdn, type ThreeBundle } from '../threeCdn';
 
 export interface ExtraHudSnapshot {
+  gameMode: GameMode;
+  weather: ZombieWeather;
+  flashlightOn: boolean;
+  activeZombies: number;
   nearVehicleKind: 'car' | 'truck' | null;
   isDriving: boolean;
   drivingSpeed: number;
@@ -52,15 +60,17 @@ export interface CityViewportHandle {
   touchVehicle: () => void;
   touchHorn: () => void;
   touchEmote: () => void;
+  touchFlashlight: () => void;
   toggleMic: () => void;
   hostNewRoom: () => void;
   joinRoom: (roomId: string) => void;
-  broadcastMapConfig: (seed: number, theme: CityTheme) => void;
+  broadcastMapConfig: (seed: number, theme: CityTheme, gameMode?: GameMode) => void;
 }
 
 interface CityViewportProps {
   seed: number;
   theme: CityTheme;
+  gameMode: GameMode;
   loadout: LoadoutConfig;
   playerName: string;
   appearance: CharacterAppearance;
@@ -73,7 +83,7 @@ interface CityViewportProps {
   onTelemetry: (snap: PlayerHudSnapshot, combat: CombatHudSnapshot, extra: ExtraHudSnapshot) => void;
   onMultiplayerStatus: (status: MultiplayerStatusSnapshot) => void;
   onKillFeed: (item: KillFeedItem) => void;
-  onRemoteMapSync: (seed: number, theme: CityTheme) => void;
+  onRemoteMapSync: (seed: number, theme: CityTheme, gameMode?: GameMode) => void;
   onOpenLoadout: () => void;
   onReady: () => void;
   onError: (message: string) => void;
@@ -99,6 +109,7 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
     {
       seed,
       theme,
+      gameMode,
       loadout,
       playerName,
       appearance,
@@ -161,19 +172,33 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
       sunLight: THREE.DirectionalLight;
       fillLight: THREE.DirectionalLight;
       rimLight: THREE.DirectionalLight;
+      flashlight: THREE.SpotLight;
+      flashlightOn: boolean;
+      toggleFlashlightFn: () => void;
+      weather: WeatherSystem;
+      lightningSkyColor: THREE.Color;
       city: CityBuildResult | null;
       traffic: TrafficManager | null;
       npcs: NpcManager | null;
+      zombies: ZombieManager | null;
       drivenVehicleId: number | null;
       toggleVehicleFn: () => void;
       isSoftwareGl: boolean;
       lastSeed: number;
-      pendingWorldSync: { traffic: number[]; npcs: number[] } | null;
+      lastGameMode: GameMode;
+      pendingWorldSync: {
+        traffic: number[];
+        npcs: number[];
+        zombies?: number[];
+        weather?: ZombieWeather;
+        wind?: number;
+      } | null;
     } | null>(null);
 
     const latestPropsRef = useRef({
       seed,
       theme,
+      gameMode,
       loadout,
       playerName,
       appearance,
@@ -185,6 +210,7 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
     latestPropsRef.current = {
       seed,
       theme,
+      gameMode,
       loadout,
       playerName,
       appearance,
@@ -194,14 +220,21 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
       lobbyOpen,
     };
 
-    const applyCityAndTheme = (nextSeed: number, nextTheme: CityTheme, shouldRespawn: boolean) => {
+    const applyCityAndTheme = (
+      nextSeed: number,
+      nextTheme: CityTheme,
+      nextGameMode: GameMode,
+      shouldRespawn: boolean
+    ) => {
       const rt = runtimeRef.current;
       if (!rt) return;
       const { THREE } = rt.bundle;
+      const isZombie = nextGameMode === 'zombie';
       const palette = THEME_PALETTES[nextTheme];
 
       if (rt.drivenVehicleId !== null) {
         rt.drivenVehicleId = null;
+        rt.controller.setDrivingMode(false);
         rt.sound.updateEngineAudio(false, 0);
       }
 
@@ -220,28 +253,45 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
         rt.npcs.dispose();
         rt.npcs = null;
       }
+      if (rt.zombies) {
+        rt.scene.remove(rt.zombies.getGroup());
+        rt.zombies.dispose();
+        rt.zombies = null;
+      }
 
       rt.glooWalls.clearAll();
       rt.airdrops.reset();
+      rt.pendingWorldSync = null;
 
       const city = buildCity(THREE, nextSeed, nextTheme, rt.isSoftwareGl);
       const traffic = new TrafficManager(THREE, nextSeed, nextTheme, rt.isSoftwareGl);
       const npcs = new NpcManager(THREE, nextSeed, nextTheme, city.colliders, rt.isSoftwareGl);
+      const zombies = new ZombieManager(THREE, nextSeed, city.colliders);
+      zombies.setGlooWalls(rt.glooWalls);
 
       rt.city = city;
       rt.traffic = traffic;
       rt.npcs = npcs;
+      rt.zombies = zombies;
 
-      const lifeEnabled = latestPropsRef.current.cityLifeEnabled;
+      const lifeEnabled = !isZombie && latestPropsRef.current.cityLifeEnabled;
       traffic.setEnabled(lifeEnabled);
       npcs.setEnabled(lifeEnabled);
+      zombies.setEnabled(isZombie);
+      rt.weather.setEnabled(isZombie);
+      if (!isZombie) {
+        rt.sound.updateWeatherAudio(false, 'clear', 0);
+      }
 
       rt.scene.add(city.root);
       rt.scene.add(traffic.getGroup());
       rt.scene.add(npcs.getGroup());
+      rt.scene.add(zombies.getGroup());
 
       rt.controller.setWorldData(city.colliders, city.ramps, city.jumpPads);
       rt.combat.setCityLifeEnabled(lifeEnabled);
+      rt.combat.setGameMode(nextGameMode);
+      rt.combat.setZombieManager(isZombie ? zombies : null);
       rt.combat.setWorldContext(
         city.colliders,
         city.ramps,
@@ -259,27 +309,58 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
         rt.combat.resetStats();
       }
 
-      rt.scene.background = new THREE.Color(palette.skyColor);
-      rt.scene.fog = new THREE.FogExp2(palette.fogColor, palette.fogDensity);
-      rt.renderer.toneMappingExposure = palette.toneMappingExposure;
+      if (isZombie) {
+        rt.flashlightOn = true;
+        rt.flashlight.intensity = 7.4;
+        const standing = rt.controller.getStandingPosition();
+        zombies.resetHorde([
+          { id: 'local', x: standing.x, y: rt.controller.getFeetY(), z: standing.z },
+        ]);
 
-      rt.hemiLight.color.setHex(palette.hemiSkyColor);
-      rt.hemiLight.groundColor.setHex(palette.hemiGroundColor);
-      rt.hemiLight.intensity = palette.hemiIntensity;
+        // Force Night Mode atmosphere in Zombie Mode
+        rt.scene.background = new THREE.Color(0x02040a);
+        rt.scene.fog = new THREE.FogExp2(0x040710, 0.0155);
+        rt.renderer.toneMappingExposure = 0.92;
 
-      rt.sunLight.color.setHex(palette.sunColor);
-      rt.sunLight.intensity = palette.sunIntensity;
-      rt.sunLight.position.set(
-        palette.sunPosition[0],
-        palette.sunPosition[1],
-        palette.sunPosition[2]
-      );
+        rt.hemiLight.color.setHex(0x1f2f4d);
+        rt.hemiLight.groundColor.setHex(0x07090f);
+        rt.hemiLight.intensity = 0.24;
 
-      rt.fillLight.color.setHex(palette.fillColor);
-      rt.fillLight.intensity = palette.fillIntensity;
+        rt.sunLight.color.setHex(0x7aa4d6);
+        rt.sunLight.intensity = 0.26;
+        rt.sunLight.position.set(55, 110, 45);
 
-      rt.rimLight.color.setHex(palette.rimColor);
-      rt.rimLight.intensity = palette.rimIntensity;
+        rt.fillLight.color.setHex(0x1e3a5f);
+        rt.fillLight.intensity = 0.14;
+
+        rt.rimLight.color.setHex(0x38bdf8);
+        rt.rimLight.intensity = 0.28;
+      } else {
+        rt.flashlightOn = false;
+        rt.flashlight.intensity = 0;
+
+        rt.scene.background = new THREE.Color(palette.skyColor);
+        rt.scene.fog = new THREE.FogExp2(palette.fogColor, palette.fogDensity);
+        rt.renderer.toneMappingExposure = palette.toneMappingExposure;
+
+        rt.hemiLight.color.setHex(palette.hemiSkyColor);
+        rt.hemiLight.groundColor.setHex(palette.hemiGroundColor);
+        rt.hemiLight.intensity = palette.hemiIntensity;
+
+        rt.sunLight.color.setHex(palette.sunColor);
+        rt.sunLight.intensity = palette.sunIntensity;
+        rt.sunLight.position.set(
+          palette.sunPosition[0],
+          palette.sunPosition[1],
+          palette.sunPosition[2]
+        );
+
+        rt.fillLight.color.setHex(palette.fillColor);
+        rt.fillLight.intensity = palette.fillIntensity;
+
+        rt.rimLight.color.setHex(palette.rimColor);
+        rt.rimLight.intensity = palette.rimIntensity;
+      }
 
       if (!rt.isSoftwareGl) {
         rt.renderer.shadowMap.needsUpdate = true;
@@ -381,6 +462,12 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
           rt.sound.unlock();
           rt.combat.triggerEmote(rt.drivenVehicleId !== null);
         },
+        touchFlashlight: () => {
+          const rt = runtimeRef.current;
+          if (!rt) return;
+          rt.sound.unlock();
+          rt.toggleFlashlightFn();
+        },
         toggleMic: () => {
           runtimeRef.current?.sound.unlock();
           runtimeRef.current?.multiplayer.toggleMic().catch(() => {});
@@ -391,8 +478,12 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
         joinRoom: (roomId) => {
           runtimeRef.current?.multiplayer.joinRoom(roomId);
         },
-        broadcastMapConfig: (nextSeed, nextTheme) => {
-          runtimeRef.current?.multiplayer.broadcastMapConfig(nextSeed, nextTheme);
+        broadcastMapConfig: (nextSeed, nextTheme, nextGameMode) => {
+          runtimeRef.current?.multiplayer.broadcastMapConfig(
+            nextSeed,
+            nextTheme,
+            nextGameMode ?? latestPropsRef.current.gameMode
+          );
         },
       }),
       []
@@ -477,6 +568,17 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
           rimLight.position.set(0, 65, -95);
           scene.add(rimLight);
 
+          // Tactical Player Flashlight (SpotLight attached to camera)
+          const flashlight = new THREE.SpotLight(0xfff5d6, 0, 50, Math.PI / 5.2, 0.52, 1.35);
+          flashlight.castShadow = false;
+          flashlight.position.set(0.18, -0.14, -0.1);
+          flashlight.target.position.set(0, -0.12, -18);
+          camera.add(flashlight);
+          camera.add(flashlight.target);
+
+          const weather = new WeatherSystem(THREE, isSoftwareGl);
+          scene.add(weather.getGroup());
+
           const sound = new ProceduralSoundEngine();
           const controls = new PointerLockControls(camera, canvasEl);
           const onLock = () => {
@@ -544,21 +646,25 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
           const multiplayer = new MultiplayerManager(
             latestPropsRef.current.seed,
             latestPropsRef.current.theme,
+            latestPropsRef.current.gameMode,
             {
               onStatusChange: (status) => {
                 callbacksRef.current.onMultiplayerStatus(status);
               },
-              onMapConfigSync: (syncedSeed, syncedTheme) => {
-                callbacksRef.current.onRemoteMapSync(syncedSeed, syncedTheme);
+              onMapConfigSync: (syncedSeed, syncedTheme, syncedMode) => {
+                callbacksRef.current.onRemoteMapSync(syncedSeed, syncedTheme, syncedMode);
               },
               onRemotePlayersSync: (players) => {
                 remotePlayers.syncPlayers(players);
               },
-              onWorldSync: (trafficStates, npcStates) => {
+              onWorldSync: (trafficStates, npcStates, zombieStates, weatherState, windStrength) => {
                 if (runtimeRef.current) {
                   runtimeRef.current.pendingWorldSync = {
                     traffic: trafficStates,
                     npcs: npcStates,
+                    zombies: zombieStates,
+                    weather: weatherState,
+                    wind: windStrength,
                   };
                 }
               },
@@ -576,6 +682,9 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
               },
               onRemoteNpcHit: (npcId, dmg) => {
                 runtimeRef.current?.npcs?.damageNpc(npcId, dmg);
+              },
+              onRemoteZombieHit: (zombieId, dmg) => {
+                runtimeRef.current?.zombies?.damageZombie(zombieId, dmg, sound, camera.position);
               },
               onRemoteGlooWall: (id, x, y, z, yaw) => {
                 glooWalls.spawnShield(id, x, y, z, yaw);
@@ -620,15 +729,31 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
             onAirdropClaim: (id) => multiplayer.sendAirdropClaim(id),
             onBarrelHit: (barrelId) => multiplayer.sendBarrelHit(barrelId),
             onNpcHit: (npcId, dmg) => multiplayer.sendNpcHit(npcId, dmg),
+            onZombieHit: (zombieId, dmg) => multiplayer.sendZombieHit(zombieId, dmg),
             onPlayerHit: (targetId, dmg, weaponName, headshot) =>
               multiplayer.sendDamagePlayer(targetId, dmg, weaponName, headshot),
             onKillFeed: (killer, victim, weapon, headshot) =>
               multiplayer.pushKillFeed(killer, victim, weapon, headshot),
           });
 
+          const toggleFlashlightFn = () => {
+            const rt = runtimeRef.current;
+            if (!rt) return;
+            rt.flashlightOn = !rt.flashlightOn;
+            rt.sound.playFlashlightToggle(rt.flashlightOn);
+          };
+
           const toggleVehicleFn = () => {
             const rt = runtimeRef.current;
-            if (!rt || !rt.traffic || !rt.city || combat.isEliminated()) return;
+            if (
+              !rt ||
+              latestPropsRef.current.gameMode === 'zombie' ||
+              !rt.traffic ||
+              !rt.city ||
+              combat.isEliminated()
+            ) {
+              return;
+            }
             if (rt.drivenVehicleId !== null) {
               const exitSpot = rt.traffic.exitVehicle(rt.drivenVehicleId, rt.city.colliders);
               rt.multiplayer.sendVehicleClaim(rt.drivenVehicleId, false);
@@ -704,6 +829,7 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
               onToggleMic: () => {
                 multiplayer.toggleMic().catch(() => {});
               },
+              onToggleFlashlight: () => toggleFlashlightFn(),
             },
             latestPropsRef.current.isTouchDevice
           );
@@ -729,19 +855,27 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
             sunLight,
             fillLight,
             rimLight,
+            flashlight,
+            flashlightOn: latestPropsRef.current.gameMode === 'zombie',
+            toggleFlashlightFn,
+            weather,
+            lightningSkyColor: new THREE.Color(0x526b8f),
             city: null,
             traffic: null,
             npcs: null,
+            zombies: null,
             drivenVehicleId: null,
             toggleVehicleFn,
             isSoftwareGl,
             lastSeed: latestPropsRef.current.seed,
+            lastGameMode: latestPropsRef.current.gameMode,
             pendingWorldSync: null,
           };
 
           applyCityAndTheme(
             latestPropsRef.current.seed,
             latestPropsRef.current.theme,
+            latestPropsRef.current.gameMode,
             true
           );
 
@@ -851,9 +985,10 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
             const delta = Math.min(clock.getDelta(), 0.05);
             const elapsed = clock.getElapsedTime();
 
-            const cityLife = latestPropsRef.current.cityLifeEnabled;
+            const isZombieMode = latestPropsRef.current.gameMode === 'zombie';
+            const cityLife = !isZombieMode && latestPropsRef.current.cityLifeEnabled;
             const isLobby = latestPropsRef.current.lobbyOpen;
-            const isDriving = rt.drivenVehicleId !== null;
+            const isDriving = !isZombieMode && rt.drivenVehicleId !== null;
             const emoteTime = combat.getEmoteTimer();
             const isEmoting = emoteTime > 0 && !isDriving && !combat.isEliminated();
             const externalCam = isLobby || isDriving || isEmoting;
@@ -877,7 +1012,7 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
             }
             prevExternalCam = externalCam;
 
-            const dynamicColliders = cityLife && rt.traffic ? rt.traffic.getColliders() : [];
+            const dynamicColliders = !isZombieMode && cityLife && rt.traffic ? rt.traffic.getColliders() : [];
             const desiredFov = externalCam
               ? isDriving
                 ? 74 + Math.min(16, currentDriveSpeed * 0.48)
@@ -966,24 +1101,26 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
               sound.updateEngineAudio(false, 0);
             }
 
-            // Update traffic & NPCs
-            if (rt.traffic) {
-              rt.traffic.update(
-                delta,
-                controller.getStandingPosition(),
-                controller.getFeetY(),
-                sound,
-                multiplayer.isAuthoritativeHost()
-              );
-              if (!multiplayer.isAuthoritativeHost() && rt.pendingWorldSync && cityLife) {
-                rt.traffic.applyRemoteStates(rt.pendingWorldSync.traffic, delta);
+            // Update traffic & NPCs ONLY in Sandbox mode (no cars, no citizen NPCs in Zombie Mode)
+            if (!isZombieMode) {
+              if (rt.traffic) {
+                rt.traffic.update(
+                  delta,
+                  controller.getStandingPosition(),
+                  controller.getFeetY(),
+                  sound,
+                  multiplayer.isAuthoritativeHost()
+                );
+                if (!multiplayer.isAuthoritativeHost() && rt.pendingWorldSync && cityLife) {
+                  rt.traffic.applyRemoteStates(rt.pendingWorldSync.traffic, delta);
+                }
               }
-            }
-            if (cityLife && rt.npcs) {
-              if (multiplayer.isAuthoritativeHost()) {
-                rt.npcs.update(delta);
-              } else if (rt.pendingWorldSync) {
-                rt.npcs.applyRemoteStates(rt.pendingWorldSync.npcs, delta);
+              if (cityLife && rt.npcs) {
+                if (multiplayer.isAuthoritativeHost()) {
+                  rt.npcs.update(delta);
+                } else if (rt.pendingWorldSync) {
+                  rt.npcs.applyRemoteStates(rt.pendingWorldSync.npcs, delta);
+                }
               }
             }
 
@@ -992,6 +1129,65 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
             const standingPos = controller.getStandingPosition();
             const standingYaw = controller.getStandingYaw();
             const feetY = controller.getFeetY();
+
+            // Zombie Mode: Night Weather (Rain + Heavy Winds + Lightning) & Horde Chase AI
+            if (isZombieMode) {
+              rt.weather.update(delta, standingPos, multiplayer.isAuthoritativeHost(), sound);
+              if (!multiplayer.isAuthoritativeHost() && rt.pendingWorldSync?.weather) {
+                rt.weather.applyRemoteWeather(
+                  rt.pendingWorldSync.weather,
+                  rt.pendingWorldSync.wind ?? 0
+                );
+              }
+
+              const flash = rt.weather.getLightningFlash();
+              if (rt.scene.background instanceof THREE.Color) {
+                rt.scene.background.setHex(0x02040a).lerp(rt.lightningSkyColor, flash * 0.72);
+              }
+              if (rt.scene.fog) {
+                rt.scene.fog.color.setHex(0x040710).lerp(rt.lightningSkyColor, flash * 0.65);
+              }
+              rt.sunLight.intensity = 0.26 + flash * 2.2;
+
+              if (rt.zombies) {
+                if (multiplayer.isAuthoritativeHost()) {
+                  const targets: ZombieTarget[] = [];
+                  if (!combat.isEliminated()) {
+                    targets.push({ id: 'local', x: standingPos.x, y: feetY, z: standingPos.z });
+                  }
+                  const remoteTargets = rt.remotePlayers.getAliveTargets();
+                  for (let i = 0; i < remoteTargets.length; i++) {
+                    targets.push(remoteTargets[i]);
+                  }
+                  rt.zombies.update(
+                    delta,
+                    targets,
+                    camera.position,
+                    sound,
+                    (targetId, dmg, zx, zz) => {
+                      if (targetId === 'local') {
+                        sound.playZombieAttack(0);
+                        combat.applyIncomingDamage(dmg, 'Zombie', 'Claws', false);
+                      } else {
+                        sound.playZombieAttack(Math.hypot(zx - standingPos.x, zz - standingPos.z));
+                        multiplayer.sendZombieDamageToPlayer(targetId, dmg);
+                      }
+                    }
+                  );
+                } else if (rt.pendingWorldSync?.zombies) {
+                  rt.zombies.applyRemoteStates(rt.pendingWorldSync.zombies, delta);
+                }
+              }
+            }
+
+            // Player SpotLight flashlight beam (active in-game whenever flashlightOn)
+            rt.flashlight.intensity =
+              rt.flashlightOn && !combat.isEliminated() && !isDriving
+                ? isLobby
+                  ? 3.8
+                  : 7.4
+                : 0;
+            rt.localAvatar.flashlightGroup.visible = rt.flashlightOn && (isLobby || isEmoting);
 
             // Local 3rd-person character & camera for Lobby Orbit OR Quick Emote ('B')
             if ((isLobby || isEmoting) && !isDriving && !combat.isEliminated()) {
@@ -1061,11 +1257,15 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
                 speed: isDriving ? 0 : snap.speed,
                 emoteTime,
                 inVehicle: isDriving,
+                flashlightOn: rt.flashlightOn,
               },
               multiplayer.isAuthoritativeHost()
                 ? () => ({
-                    traffic: cityLife && rt.traffic ? rt.traffic.exportStates() : [],
-                    npcs: cityLife && rt.npcs ? rt.npcs.exportStates() : [],
+                    traffic: !isZombieMode && cityLife && rt.traffic ? rt.traffic.exportStates() : [],
+                    npcs: !isZombieMode && cityLife && rt.npcs ? rt.npcs.exportStates() : [],
+                    zombies: isZombieMode && rt.zombies ? rt.zombies.exportStates() : [],
+                    weather: isZombieMode ? rt.weather.getWeather() : 'clear',
+                    wind: isZombieMode ? rt.weather.getWindStrength() : 0,
                   })
                 : undefined
             );
@@ -1074,17 +1274,23 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
             if (telemetryTimer >= 0.08) {
               telemetryTimer = 0;
               const nearVeh =
-                !isDriving && rt.traffic
+                !isZombieMode && !isDriving && rt.traffic
                   ? rt.traffic.findNearestDrivableVehicle(standingPos.x, feetY, standingPos.z)
                   : null;
               const dropInfo = rt.airdrops.getActiveDropInfo();
               const nextDropSec = rt.airdrops.getSecondsUntilNextDrop();
               const activeSlotObj = combatSnap.slots[combatSnap.activeSlot];
               const roundedSpd = Math.round(drivingSpeed);
-              const sig = `${combatSnap.health}|${combatSnap.respawnSeconds}|${combatSnap.kills}|${combatSnap.activeSlot}|${combatSnap.activeWeaponId}|${activeSlotObj.magAmmo}|${activeSlotObj.reserveAmmo}|${combatSnap.grenades}|${combatSnap.glooCharges}|${combatSnap.isReloading}|${combatSnap.isAds}|${combatSnap.isSniperScoped}|${combatSnap.hitmarker}|${combatSnap.nearSupplyStation}|${combatSnap.pickupNotice ?? ''}|${combatSnap.emoteActive}|${nearVeh?.kind ?? ''}|${isDriving}|${roundedSpd}|${dropInfo !== null}|${nextDropSec}`;
+              const weatherNow = rt.weather.getWeather();
+              const activeZombies = isZombieMode && rt.zombies ? rt.zombies.getActiveCount() : 0;
+              const sig = `${combatSnap.health}|${combatSnap.respawnSeconds}|${combatSnap.kills}|${combatSnap.activeSlot}|${combatSnap.activeWeaponId}|${activeSlotObj.magAmmo}|${activeSlotObj.reserveAmmo}|${combatSnap.grenades}|${combatSnap.glooCharges}|${combatSnap.isReloading}|${combatSnap.isAds}|${combatSnap.isSniperScoped}|${combatSnap.hitmarker}|${combatSnap.nearSupplyStation}|${combatSnap.pickupNotice ?? ''}|${combatSnap.emoteActive}|${nearVeh?.kind ?? ''}|${isDriving}|${roundedSpd}|${dropInfo !== null}|${nextDropSec}|${latestPropsRef.current.gameMode}|${weatherNow}|${rt.flashlightOn}|${activeZombies}`;
               if (sig !== lastHudSig) {
                 lastHudSig = sig;
                 callbacksRef.current.onTelemetry(snap, combatSnap, {
+                  gameMode: latestPropsRef.current.gameMode,
+                  weather: weatherNow,
+                  flashlightOn: rt.flashlightOn,
+                  activeZombies,
                   nearVehicleKind: nearVeh ? nearVeh.kind : null,
                   isDriving,
                   drivingSpeed: roundedSpd,
@@ -1164,6 +1370,7 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
 
         const rt = runtimeRef.current;
         if (rt) {
+          rt.sound.updateWeatherAudio(false, 'clear', 0);
           if (rt.city) {
             rt.scene.remove(rt.city.root);
             rt.city.dispose();
@@ -1176,6 +1383,14 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
             rt.scene.remove(rt.npcs.getGroup());
             rt.npcs.dispose();
           }
+          if (rt.zombies) {
+            rt.scene.remove(rt.zombies.getGroup());
+            rt.zombies.dispose();
+          }
+          rt.scene.remove(rt.weather.getGroup());
+          rt.weather.dispose();
+          rt.camera.remove(rt.flashlight);
+          rt.camera.remove(rt.flashlight.target);
           rt.scene.remove(rt.remotePlayers.getGroup());
           rt.scene.remove(rt.glooWalls.getGroup());
           rt.scene.remove(rt.airdrops.getGroup());
@@ -1193,9 +1408,11 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
       const rt = runtimeRef.current;
       if (!rt) return;
       const seedChanged = rt.lastSeed !== seed;
+      const modeChanged = rt.lastGameMode !== gameMode;
       rt.lastSeed = seed;
-      applyCityAndTheme(seed, theme, seedChanged);
-    }, [seed, theme]);
+      rt.lastGameMode = gameMode;
+      applyCityAndTheme(seed, theme, gameMode, seedChanged || modeChanged);
+    }, [seed, theme, gameMode]);
 
     useEffect(() => {
       runtimeRef.current?.combat.setLoadout(loadout);
@@ -1225,10 +1442,11 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
     useEffect(() => {
       const rt = runtimeRef.current;
       if (!rt) return;
-      rt.traffic?.setEnabled(cityLifeEnabled);
-      rt.npcs?.setEnabled(cityLifeEnabled);
-      rt.combat.setCityLifeEnabled(cityLifeEnabled);
-    }, [cityLifeEnabled]);
+      const lifeActive = gameMode !== 'zombie' && cityLifeEnabled;
+      rt.traffic?.setEnabled(lifeActive);
+      rt.npcs?.setEnabled(lifeActive);
+      rt.combat.setCityLifeEnabled(lifeActive);
+    }, [cityLifeEnabled, gameMode]);
 
     return <div ref={mountRef} className="w-full h-full relative" />;
   }

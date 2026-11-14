@@ -5,13 +5,17 @@ import {
   Car,
   Crosshair,
   Eye,
+  Flashlight,
   RotateCw,
   Shield,
   Sparkles,
   Volume2,
 } from 'lucide-react';
+import type { GameMode } from '../city/types';
 
 interface TouchControlsProps {
+  gameMode: GameMode;
+  flashlightOn: boolean;
   isAds: boolean;
   glooCharges: number;
   nearVehicle: boolean;
@@ -27,11 +31,14 @@ interface TouchControlsProps {
   onToggleVehicle: () => void;
   onHorn: () => void;
   onEmote: () => void;
+  onToggleFlashlight: () => void;
 }
 
 const JOYSTICK_RADIUS = 46;
 
 export function TouchControls({
+  gameMode,
+  flashlightOn,
   isAds,
   glooCharges,
   nearVehicle,
@@ -47,6 +54,7 @@ export function TouchControls({
   onToggleVehicle,
   onHorn,
   onEmote,
+  onToggleFlashlight,
 }: TouchControlsProps) {
   const [knob, setKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const joyTouchId = useRef<number | null>(null);
@@ -148,7 +156,7 @@ export function TouchControls({
       />
 
       {/* Contextual Drive / Exit Car Pill above Left Joystick */}
-      {(nearVehicle || isDriving) && (
+      {gameMode !== 'zombie' && (nearVehicle || isDriving) && (
         <button
           type="button"
           onTouchStart={(e) => {
@@ -212,8 +220,25 @@ export function TouchControls({
           </div>
         ) : (
           <>
-            {/* Secondary Utility Row: Emote, Gloo Shield, Scope, Reload, Frag */}
+            {/* Secondary Utility Row: Flashlight (Zombie), Emote, Gloo Shield, Scope, Reload, Frag */}
             <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onTouchStart={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  onToggleFlashlight();
+                }}
+                className={`w-11 h-11 rounded-lg border flex flex-col items-center justify-center text-[9px] font-bold ${
+                  flashlightOn
+                    ? 'border-amber-300 bg-amber-500/40 text-amber-100'
+                    : 'border-white/25 bg-slate-950/65 text-slate-300'
+                }`}
+              >
+                <Flashlight className="w-3.5 h-3.5 mb-0.5" />
+                LIGHT
+              </button>
+
               <button
                 type="button"
                 onTouchStart={(e) => {
