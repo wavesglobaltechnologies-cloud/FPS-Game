@@ -25,18 +25,13 @@ jobs:
       - name: Install dependencies
         run: bun install && bun add -d @tauri-apps/cli@latest
 
-      - name: Initialize Rust backend
+      - name: Setup Tauri Backend
         run: |
-          if (!(Test-Path "src-tauri/Cargo.toml")) {
-            New-Item -ItemType Directory -Force -Path "temp_tauri" | Out-Null
-            Set-Location "temp_tauri"
-            bunx tauri init --ci -A "FPS-Game" -W "FPS Game" -D "../dist" -P "http://localhost:5173" --before-dev-command "bun run dev" --before-build-command "bun run build"
-            Copy-Item -Path "src-tauri/src" -Destination "../src-tauri/" -Recurse -Force
-            Copy-Item -Path "src-tauri/Cargo.toml" -Destination "../src-tauri/" -Force
-            Copy-Item -Path "src-tauri/build.rs" -Destination "../src-tauri/" -Force
-            Set-Location ".."
-            Remove-Item -Path "temp_tauri" -Recurse -Force
-          }
+          Copy-Item -Path "src-tauri/tauri.conf.json" -Destination "tauri.conf.json.bak" -Force
+          Remove-Item -Path "src-tauri" -Recurse -Force
+          bunx tauri init --ci -A "FPS-Game" -W "FPS Game" -D "../dist" -P "http://localhost:5173" --before-dev-command "bun run dev" --before-build-command "bun run build"
+          Copy-Item -Path "tauri.conf.json.bak" -Destination "src-tauri/tauri.conf.json" -Force
+          Remove-Item -Path "tauri.conf.json.bak" -Force
 
       - name: Build Tauri App
         uses: tauri-apps/tauri-action@v0
