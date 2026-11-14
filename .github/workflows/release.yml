@@ -25,21 +25,71 @@ jobs:
       - name: Install dependencies
         run: bun install && bun add -d @tauri-apps/cli@latest
 
-      - name: Setup Tauri Backend
+      - name: Create Tauri Backend Files
+        shell: pwsh
         run: |
-          if (Test-Path "metadata.json") { Rename-Item "metadata.json" "metadata.json.bak" }
-          if (Test-Path "src-tauri") { Remove-Item -Path "src-tauri" -Recurse -Force }
-          bunx tauri init --ci -A "FPS-Game" -W "FPS Game" -D "../dist" -P "http://localhost:5173" --before-dev-command "bun run dev" --before-build-command "bun run build"
-          if (Test-Path "metadata.json.bak") { Rename-Item "metadata.json.bak" "metadata.json" }
-          (Get-Content "src-tauri/tauri.conf.json") -replace '"com.tauri.dev"', '"com.wavesglobal.fpsgame"' | Set-Content "src-tauri/tauri.conf.json"
+          New-Item -ItemType Directory -Force -Path "src-tauri/src" | Out-Null
 
-      - name: Build Tauri App
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          Set-Content -Path "src-tauri/Cargo.toml" -Value '
+          [package]
+          name = "fps-game"
+          version = "1.0.0"
+          edition = "2021"
+
+          [build-dependencies]
+          tauri-build = { version = "2", features = [] }
+
+          [dependencies]
+          tauri = { version = "2", features = [] }
+          '
+
+          Set-Content -Path "src-tauri/build.rs" -Value '
+          fn main() {
+            tauri_build::build()
+          }
+          '
+
+          Set-Content -Path "src-tauri/src/main.rs" -Value '
+          #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+          fn main() {
+            tauri::Builder::default()
+              .run(tauri::generate_context!())
+              .expect("error while running tauri application");
+          }
+          '
+
+          Set-Content -Path "src-tauri/tauri.conf.json" -Value '
+          {
+            "productName": "FPS-Game",
+            "version": "1.0.0",
+            "identifier": "com.wavesglobal.fpsgame",
+            "build": {
+              "beforeBuildCommand": "bun run build",
+              "frontendDist": "../dist"
+            },
+            "app": {
+              "windows": [
+                {
+                  "title": "FPS Game",
+                  "width": 1280,
+                  "height": 720
+                }
+              ]
+            },
+            "bundle": {
+              "active": true,
+              "targets": "nsis",
+              "icon": []
+            }
+          }
+          '
+
+      - name: Build Windows EXE
+        run: bunx tauri build
+
+      - name: Upload EXE to Releases
+        uses: softprops/action-gh-release@v2
         with:
-          tagName: v1.0.0
-          releaseName: 'FPS-Game v1.0.0'
-          releaseBody: 'Windows EXE Installer'
-          releaseDraft: false
-          prerelease: false
+          tag_name: v1.0.0
+          name: FPS-Game v1.0.0
+          files: src-tauri/target/release/bundle/nsis/*.exe
