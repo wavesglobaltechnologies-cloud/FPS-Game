@@ -29,6 +29,16 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "src-tauri/src" | Out-Null
+          New-Item -ItemType Directory -Force -Path "src-tauri/icons" | Out-Null
+
+          Add-Type -AssemblyName System.Drawing
+          $bmp = New-Object System.Drawing.Bitmap(32, 32)
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.Clear([System.Drawing.Color]::DodgerBlue)
+          $icon = [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
+          $fs = New-Object System.IO.FileStream("src-tauri/icons/icon.ico", [System.IO.FileMode]::Create)
+          $icon.Save($fs)
+          $fs.Close()
 
           Set-Content -Path "src-tauri/Cargo.toml" -Value '
           [package]
@@ -79,7 +89,7 @@ jobs:
             "bundle": {
               "active": true,
               "targets": "nsis",
-              "icon": []
+              "icon": ["icons/icon.ico"]
             }
           }
           '
