@@ -107,7 +107,13 @@ async function startServer() {
         // If stale host exists for same ID, close it cleanly
         const prev = rooms.get(roomId);
         if (prev && prev.hostWs !== ws) {
-          cleanupSocket(prev.hostWs);
+          const oldWs = prev.hostWs;
+          cleanupSocket(oldWs);
+          try {
+            oldWs.close();
+          } catch {
+            // ignore
+          }
         }
 
         const entry: RoomEntry = {

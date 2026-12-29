@@ -26,10 +26,18 @@ const SOLDIER_COLORS = [
 
 const MAX_PLAYERS = 6;
 
+const PEER_ID_PREFIX = 'lpcity-fps-';
+
+function toPeerRoomId(roomId: string): string {
+  const normalized = roomId.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  return normalized.startsWith(PEER_ID_PREFIX) ? normalized : `${PEER_ID_PREFIX}${normalized}`;
+}
+
 const PEER_OPTIONS: Record<string, unknown> = {
   debug: 0,
   pingInterval: 5000,
   config: {
+    iceCandidatePoolSize: 4,
     iceServers: [
       { urls: 'stun:stun.l.google.com:19302' },
       { urls: 'stun:stun1.l.google.com:19302' },
@@ -37,6 +45,21 @@ const PEER_OPTIONS: Record<string, unknown> = {
       { urls: 'stun:stun3.l.google.com:19302' },
       { urls: 'stun:stun.cloudflare.com:3478' },
       { urls: 'stun:global.stun.twilio.com:3478' },
+      {
+        urls: 'turn:openrelay.metered.ca:80',
+        username: 'openrelayproject',
+        credential: 'openrelayproject',
+      },
+      {
+        urls: 'turn:openrelay.metered.ca:443',
+        username: 'openrelayproject',
+        credential: 'openrelayproject',
+      },
+      {
+        urls: 'turn:openrelay.metered.ca:443?transport=tcp',
+        username: 'openrelayproject',
+        credential: 'openrelayproject',
+      },
     ],
   },
 };
@@ -227,7 +250,7 @@ function ensurePeerJsLoaded(): Promise<PeerConstructor | null> {
         window.clearInterval(poll);
         return;
       }
-      if (Date.now() - startWait > 900) {
+      if (Date.now() - startWait > 400) {
         window.clearInterval(poll);
         loadScript('https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js', () => {
           loadScript('https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js', () => {
@@ -240,7 +263,7 @@ function ensurePeerJsLoaded(): Promise<PeerConstructor | null> {
     window.setTimeout(() => {
       window.clearInterval(poll);
       resolve(window.Peer ?? null);
-    }, 5000);
+    }, 8000);
   });
 
   return peerLoadPromise;
@@ -700,8 +723,9 @@ export class MultiplayerManager {
 
   private createHostPeer(PeerCtor: PeerConstructor, requestedPeerId: string | undefined) {
     try {
-      const peer = requestedPeerId
-        ? new PeerCtor(requestedPeerId, PEER_OPTIONS)
+      const peerIdToClaim = requestedPeerId ? toPeerRoomId(requestedPeerId) : undefined;
+      const peer = peerIdToClaim
+        ? new PeerCtor(peerIdToClaim, PEER_OPTIONS)
         : new PeerCtor(undefined, PEER_OPTIONS);
       this.peer = peer;
       this.bindPeerVoiceHandlers(peer);
@@ -1335,7 +1359,8 @@ export class MultiplayerManager {
 
         this.localId = id;
         this.localState.id = id;
-        openDataChannel(cleanId, true);
+        const primaryTargetId = toPeerRoomId(cleanId);
+        openDataChannel(primaryTargetId, true);
 
         this.clearWatchdog();
         this.connectWatchdogTimer = window.setTimeout(() => {
@@ -1349,7 +1374,7 @@ export class MultiplayerManager {
           } catch {
             // ignore
           }
-          openDataChannel(cleanId, false);
+          openDataChannel(primaryTargetId, false);
 
           this.connectWatchdogTimer = window.setTimeout(() => {
             if (this.joinAttemptSeq !== attemptSeq || this.mode !== 'client') return;
@@ -1358,8 +1383,8 @@ export class MultiplayerManager {
                 onPeerAttemptFailed(`Timed out joining ${cleanId}. Ensure host is online.`);
               }
             }
-          }, 4000);
-        }, 4000);
+          }, 7000);
+        }, 7000);
       });
 
       peer.on('disconnected', () => {
@@ -1375,13 +1400,21 @@ export class MultiplayerManager {
         if (this.peer !== peer || this.joinAttemptSeq !== attemptSeq) return;
         if (this.usingBroadcastClient || this.wsConnectedAsClient) return;
 
-        if (
-          err.type === 'peer-unavailable' &&
-          !triedLowercaseFallback &&
-          cleanId !== cleanId.toLowerCase()
-        ) {
+        if (err.type === 'peer-unavailable' && !triedLowercaseFallback) {
           triedLowercaseFallback = true;
-          openDataChannel(cleanId.toLowerCase(), true);
+          openDataChannel(cleanId, true);
+          return;
+        }
+
+        if (
+          (err.type === 'network' || err.type === 'socket-error' || err.type === 'server-error') &&
+          !peer.destroyed
+        ) {
+          try {
+            peer.reconnect();
+          } catch {
+            // ignore
+          }
           return;
         }
 
