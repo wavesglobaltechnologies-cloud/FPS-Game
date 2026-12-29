@@ -102,6 +102,9 @@ export class FirstPersonPlayerController {
   private padCooldown = 0;
   private currentFov = 75;
   private sensitivity = 1.0;
+  private touchSensitivity = 1.25;
+  private adsSensitivity = 0.55;
+  private adsActive = false;
   private dragLooking = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
@@ -142,9 +145,28 @@ export class FirstPersonPlayerController {
   }
 
   public setSensitivity(sens: number) {
-    this.sensitivity = Math.max(0.3, Math.min(2.5, sens));
+    this.sensitivity = Math.max(0.3, Math.min(3.0, sens));
+    this.syncPointerSpeed();
+  }
+
+  public setTouchSensitivity(sens: number) {
+    this.touchSensitivity = Math.max(0.3, Math.min(3.0, sens));
+  }
+
+  public setAdsSensitivity(sens: number) {
+    this.adsSensitivity = Math.max(0.2, Math.min(1.5, sens));
+    this.syncPointerSpeed();
+  }
+
+  public setAdsActive(active: boolean) {
+    if (this.adsActive === active) return;
+    this.adsActive = active;
+    this.syncPointerSpeed();
+  }
+
+  private syncPointerSpeed() {
     const ctrl = this.controls as PointerLockControls & { pointerSpeed?: number };
-    ctrl.pointerSpeed = this.sensitivity;
+    ctrl.pointerSpeed = this.sensitivity * (this.adsActive ? this.adsSensitivity : 1.0);
   }
 
   public setGlooWalls(glooWalls: GlooWallManager | null) {
@@ -175,14 +197,17 @@ export class FirstPersonPlayerController {
   }
 
   public addTouchLook(dx: number, dy: number) {
+    const clampedDx = Math.max(-90, Math.min(90, dx));
+    const clampedDy = Math.max(-90, Math.min(90, dy));
+    const effectiveSens = this.touchSensitivity * (this.adsActive ? this.adsSensitivity : 1.0);
     if (this.drivingMode) {
-      this.driveLookDx += dx * 0.0042 * this.sensitivity;
-      this.driveLookDy += dy * 0.0038 * this.sensitivity;
+      this.driveLookDx += clampedDx * 0.0046 * effectiveSens;
+      this.driveLookDy += clampedDy * 0.004 * effectiveSens;
       return;
     }
     this.euler.setFromQuaternion(this.camera.quaternion, 'YXZ');
-    this.euler.y -= dx * 0.0042 * this.sensitivity;
-    this.euler.x -= dy * 0.0038 * this.sensitivity;
+    this.euler.y -= clampedDx * 0.0046 * effectiveSens;
+    this.euler.x -= clampedDy * 0.004 * effectiveSens;
     this.euler.x = Math.max(-Math.PI / 2 + 0.02, Math.min(Math.PI / 2 - 0.02, this.euler.x));
     this.playerYaw = this.euler.y;
     this.playerPitch = this.euler.x;

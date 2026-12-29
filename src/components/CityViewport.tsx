@@ -61,6 +61,7 @@ export interface CityViewportHandle {
   touchHorn: () => void;
   touchEmote: () => void;
   touchFlashlight: () => void;
+  touchInteract: () => void;
   toggleMic: () => void;
   hostNewRoom: () => void;
   joinRoom: (roomId: string) => void;
@@ -75,6 +76,8 @@ interface CityViewportProps {
   playerName: string;
   appearance: CharacterAppearance;
   sensitivity: number;
+  touchSensitivity: number;
+  adsSensitivity: number;
   isTouchDevice: boolean;
   cityLifeEnabled: boolean;
   lobbyOpen: boolean;
@@ -114,6 +117,8 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
       playerName,
       appearance,
       sensitivity,
+      touchSensitivity,
+      adsSensitivity,
       isTouchDevice,
       cityLifeEnabled,
       lobbyOpen,
@@ -203,6 +208,8 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
       playerName,
       appearance,
       sensitivity,
+      touchSensitivity,
+      adsSensitivity,
       isTouchDevice,
       cityLifeEnabled,
       lobbyOpen,
@@ -215,6 +222,8 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
       playerName,
       appearance,
       sensitivity,
+      touchSensitivity,
+      adsSensitivity,
       isTouchDevice,
       cityLifeEnabled,
       lobbyOpen,
@@ -467,6 +476,9 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
           if (!rt) return;
           rt.sound.unlock();
           rt.toggleFlashlightFn();
+        },
+        touchInteract: () => {
+          callbacksRef.current.onOpenLoadout();
         },
         toggleMic: () => {
           runtimeRef.current?.sound.unlock();
@@ -834,6 +846,8 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
             latestPropsRef.current.isTouchDevice
           );
           controller.setSensitivity(latestPropsRef.current.sensitivity);
+          controller.setTouchSensitivity(latestPropsRef.current.touchSensitivity);
+          controller.setAdsSensitivity(latestPropsRef.current.adsSensitivity);
           controller.setGlooWalls(glooWalls);
           controllerRef = controller;
 
@@ -1242,6 +1256,7 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
               externalCam
             );
             lastNearStation = combatSnap.nearSupplyStation;
+            controller.setAdsActive(combatSnap.isAds);
 
             multiplayer.update(
               delta,
@@ -1434,6 +1449,14 @@ export const CityViewport = forwardRef<CityViewportHandle, CityViewportProps>(
     useEffect(() => {
       runtimeRef.current?.controller.setSensitivity(sensitivity);
     }, [sensitivity]);
+
+    useEffect(() => {
+      runtimeRef.current?.controller.setTouchSensitivity(touchSensitivity);
+    }, [touchSensitivity]);
+
+    useEffect(() => {
+      runtimeRef.current?.controller.setAdsSensitivity(adsSensitivity);
+    }, [adsSensitivity]);
 
     useEffect(() => {
       runtimeRef.current?.controller.setTouchMode(isTouchDevice);

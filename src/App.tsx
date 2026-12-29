@@ -8,8 +8,10 @@ import {
   Flame,
   Flashlight,
   Link2,
+  Maximize,
   Mic,
   MicOff,
+  Minimize,
   Moon,
   Package,
   Play,
@@ -18,6 +20,7 @@ import {
   Settings,
   Shield,
   Skull,
+  Smartphone,
   Sparkles,
   Users,
   Wind,
@@ -48,13 +51,35 @@ import { TouchControls } from './components/TouchControls';
 
 const DEFAULT_SEED = 4219;
 
+function loadSavedNumber(key: string, fallback: number, min: number, max: number): number {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = parseFloat(raw);
+    if (Number.isNaN(parsed)) return fallback;
+    return Math.max(min, Math.min(max, parsed));
+  } catch {
+    return fallback;
+  }
+}
+
 export default function App() {
   const viewportRef = useRef<CityViewportHandle | null>(null);
 
   const [isTouchDevice] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    return 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+    const mqCoarse = window.matchMedia?.('(pointer: coarse)')?.matches ?? false;
+    const smallViewport = Math.min(window.innerWidth, window.innerHeight) <= 900;
+    return mqCoarse || ('ontouchstart' in window && smallViewport);
   });
+
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [isPortrait, setIsPortrait] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.innerHeight > window.innerWidth;
+  });
+  const [hideRotateHint, setHideRotateHint] = useState<boolean>(false);
 
   const [seed, setSeed] = useState<number>(DEFAULT_SEED);
   const [seedInput, setSeedInput] = useState<string>(String(DEFAULT_SEED));
@@ -67,7 +92,15 @@ export default function App() {
 
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [armoryOpen, setArmoryOpen] = useState<boolean>(false);
-  const [sensitivity, setSensitivity] = useState<number>(1.0);
+  const [sensitivity, setSensitivity] = useState<number>(() =>
+    loadSavedNumber('fps_sens_mouse', 1.0, 0.3, 3.0)
+  );
+  const [touchSensitivity, setTouchSensitivity] = useState<number>(() =>
+    loadSavedNumber('fps_sens_touch', 1.25, 0.3, 3.0)
+  );
+  const [adsSensitivity, setAdsSensitivity] = useState<number>(() =>
+    loadSavedNumber('fps_sens_ads', 0.55, 0.2, 1.5)
+  );
   const [cityLifeEnabled, setCityLifeEnabled] = useState<boolean>(true);
 
   const [loadout, setLoadout] = useState<LoadoutConfig>({
@@ -147,6 +180,65 @@ export default function App() {
 
   // Strict single source of truth for Lobby vs In-Game HUD separation
   const menuOpen = isTouchDevice ? mobileMenuOpen : !isLocked;
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('fps_sens_mouse', String(sensitivity));
+      window.localStorage.setItem('fps_sens_touch', String(touchSensitivity));
+      window.localStorage.setItem('fps_sens_ads', String(adsSensitivity));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [sensitivity, touchSensitivity, adsSensitivity]);
+
+  useEffect(() => {
+    const syncFs = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setIsFullscreen(Boolean(doc.fullscreenElement || doc.webkitFullscreenElement));
+    };
+    const syncOrientation = () => {
+      setIsPortrait(window.innerHeight > window.innerWidth);
+    };
+    syncFs();
+    syncOrientation();
+    document.addEventListener('fullscreenchange', syncFs);
+    document.addEventListener('webkitfullscreenchange', syncFs);
+    window.addEventListener('resize', syncOrientation);
+    window.addEventListener('orientationchange', syncOrientation);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFs);
+      document.removeEventListener('webkitfullscreenchange', syncFs);
+      window.removeEventListener('resize', syncOrientation);
+      window.removeEventListener('orientationchange', syncOrientation);
+    };
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void>;
+    };
+    const root = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void>;
+    };
+    try {
+      if (doc.fullscreenElement || doc.webkitFullscreenElement) {
+        if (doc.exitFullscreen) await doc.exitFullscreen();
+        else if (doc.webkitExitFullscreen) await doc.webkitExitFullscreen();
+      } else {
+        if (root.requestFullscreen) await root.requestFullscreen();
+        else if (root.webkitRequestFullscreen) await root.webkitRequestFullscreen();
+        const orientation = screen.orientation as ScreenOrientation & {
+          lock?: (mode: string) => Promise<void>;
+        };
+        if (isTouchDevice && orientation?.lock) {
+          orientation.lock('landscape').catch(() => {});
+        }
+      }
+    } catch {
+      // Fullscreen may be blocked by browser policy (e.g. iOS Safari non-PWA)
+    }
+  }, [isTouchDevice]);
 
   // Auto-prune kill feed entries after 6.5s
   useEffect(() => {
@@ -289,7 +381,7 @@ export default function App() {
   const isCriticalHp = healthPct <= 30;
 
   return (
-    <main className="relative w-screen h-screen overflow-hidden bg-slate-950 font-sans select-none text-slate-100">
+    <main className="relative w-screen h-dvh-screen overflow-hidden bg-slate-950 font-sans select-none text-slate-100">
       {/* Live 3D City & Character Viewport */}
       <CityViewport
         ref={viewportRef}
@@ -300,6 +392,8 @@ export default function App() {
         playerName={playerName}
         appearance={appearance}
         sensitivity={sensitivity}
+        touchSensitivity={touchSensitivity}
+        adsSensitivity={adsSensitivity}
         isTouchDevice={isTouchDevice}
         cityLifeEnabled={cityLifeEnabled}
         lobbyOpen={menuOpen}
@@ -353,7 +447,14 @@ export default function App() {
         <div className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-slate-950/80 to-transparent" />
 
         {/* LEFT COLUMN: Profile Card + Squad Panel + Armory CTA */}
-        <div className="fixed top-3 bottom-3 left-3 sm:top-5 sm:bottom-5 sm:left-5 flex flex-col justify-between gap-2.5 w-60 sm:w-72 pointer-events-none">
+        <div
+          className="fixed flex flex-col justify-between gap-2 w-[45vw] max-w-[260px] sm:w-72 pointer-events-none"
+          style={{
+            top: 'max(0.75rem, env(safe-area-inset-top))',
+            bottom: 'max(0.75rem, env(safe-area-inset-bottom))',
+            left: 'max(0.75rem, env(safe-area-inset-left))',
+          }}
+        >
           {/* Top-Left: Player Profile Card + Suit/Visor Swatches */}
           <div className="pointer-events-auto border-l-4 border-amber-400 border-y border-r border-white/15 bg-slate-950/90 p-3 shadow-2xl">
             <div className="flex items-center justify-between gap-2 mb-2">
@@ -544,15 +645,22 @@ export default function App() {
           </button>
         </div>
 
-        {/* RIGHT COLUMN: Top-Right Room Code + Gear | Bottom-Right DEPLOY / PLAY */}
-        <div className="fixed top-3 bottom-3 right-3 sm:top-5 sm:bottom-5 sm:right-5 flex flex-col justify-between items-end pointer-events-none">
-          {/* Top-Right: Compact Room Code Pill + Settings Gear */}
-          <div className="pointer-events-auto flex items-center gap-2">
-            <div className="flex items-center gap-2 border border-white/15 bg-slate-950/90 px-3 py-2 shadow-xl">
-              <span className="text-[10px] font-tactical uppercase tracking-widest text-slate-400">
+        {/* RIGHT COLUMN: Top-Right Room Code + Fullscreen + Gear | Bottom-Right DEPLOY / PLAY */}
+        <div
+          className="fixed flex flex-col justify-between items-end pointer-events-none"
+          style={{
+            top: 'max(0.75rem, env(safe-area-inset-top))',
+            bottom: 'max(0.75rem, env(safe-area-inset-bottom))',
+            right: 'max(0.75rem, env(safe-area-inset-right))',
+          }}
+        >
+          {/* Top-Right: Compact Room Code Pill + Fullscreen + Settings Gear */}
+          <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2 border border-white/15 bg-slate-950/90 px-2 sm:px-3 py-1.5 sm:py-2 shadow-xl">
+              <span className="hidden sm:inline text-[10px] font-tactical uppercase tracking-widest text-slate-400">
                 Room
               </span>
-              <span className="font-mono-num text-sm font-black tracking-widest text-amber-300">
+              <span className="font-mono-num text-xs sm:text-sm font-black tracking-widest text-amber-300">
                 {mpStatus.roomId || '....'}
               </span>
               <button
@@ -583,12 +691,25 @@ export default function App() {
 
             <button
               type="button"
+              onClick={toggleFullscreen}
+              title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+              className="border border-white/20 bg-slate-950/90 hover:bg-slate-900 hover:border-cyan-400/60 p-2 sm:p-2.5 text-slate-200 hover:text-cyan-300 shadow-xl transition-colors"
+            >
+              {isFullscreen ? (
+                <Minimize className="w-4 h-4" />
+              ) : (
+                <Maximize className="w-4 h-4" />
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => {
                 setArmoryOpen(false);
                 setSettingsOpen(true);
               }}
               title="Match & Map Settings"
-              className="border border-white/20 bg-slate-950/90 hover:bg-slate-900 hover:border-amber-400/60 p-2.5 text-slate-200 hover:text-amber-300 shadow-xl transition-colors"
+              className="border border-white/20 bg-slate-950/90 hover:bg-slate-900 hover:border-amber-400/60 p-2 sm:p-2.5 text-slate-200 hover:text-amber-300 shadow-xl transition-colors"
             >
               <Settings className="w-4 h-4" />
             </button>
@@ -649,8 +770,8 @@ export default function App() {
 
         {/* SETTINGS MODAL (Map Theme, Seed, Sensitivity, City Life ON/OFF) */}
         {settingsOpen && (
-          <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4">
-            <div className="w-full max-w-md border-t-4 border-amber-400 border-x border-b border-white/20 bg-slate-950/95 p-5 shadow-2xl">
+          <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-3 sm:p-4">
+            <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto border-t-4 border-amber-400 border-x border-b border-white/20 bg-slate-950/95 p-4 sm:p-5 shadow-2xl">
               <div className="flex items-center justify-between mb-4 pb-2 border-b border-white/10">
                 <div className="flex items-center gap-2 font-display text-sm font-bold tracking-widest uppercase text-amber-300">
                   <Settings className="w-4 h-4" />
@@ -762,21 +883,55 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Sensitivity Slider */}
-                <div>
-                  <div className="flex items-center justify-between text-[11px] font-tactical uppercase tracking-wider text-slate-400 mb-1">
-                    <span>Aim Sensitivity</span>
-                    <span className="font-mono-num text-amber-300">{sensitivity.toFixed(1)}x</span>
+                {/* Sensitivity Sliders (Mouse, Touch Look, ADS/Scope) */}
+                <div className="space-y-3 border border-white/10 bg-slate-900/60 p-3">
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] font-tactical uppercase tracking-wider text-slate-300 mb-1">
+                      <span>{isTouchDevice ? 'General Aim Sensitivity' : 'Mouse Aim Sensitivity'}</span>
+                      <span className="font-mono-num text-amber-300">{sensitivity.toFixed(2)}x</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0.3"
+                      max="3.0"
+                      step="0.05"
+                      value={sensitivity}
+                      onChange={(e) => setSensitivity(parseFloat(e.target.value))}
+                      className="w-full accent-amber-400 cursor-pointer"
+                    />
                   </div>
-                  <input
-                    type="range"
-                    min="0.4"
-                    max="2.0"
-                    step="0.1"
-                    value={sensitivity}
-                    onChange={(e) => setSensitivity(parseFloat(e.target.value))}
-                    className="w-full accent-amber-400 cursor-pointer"
-                  />
+
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] font-tactical uppercase tracking-wider text-slate-300 mb-1">
+                      <span>Touch Look Sensitivity</span>
+                      <span className="font-mono-num text-cyan-300">{touchSensitivity.toFixed(2)}x</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0.3"
+                      max="3.0"
+                      step="0.05"
+                      value={touchSensitivity}
+                      onChange={(e) => setTouchSensitivity(parseFloat(e.target.value))}
+                      className="w-full accent-cyan-400 cursor-pointer"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] font-tactical uppercase tracking-wider text-slate-300 mb-1">
+                      <span>ADS / Scope Sensitivity</span>
+                      <span className="font-mono-num text-emerald-300">{adsSensitivity.toFixed(2)}x</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0.2"
+                      max="1.5"
+                      step="0.05"
+                      value={adsSensitivity}
+                      onChange={(e) => setAdsSensitivity(parseFloat(e.target.value))}
+                      className="w-full accent-emerald-400 cursor-pointer"
+                    />
+                  </div>
                 </div>
 
                 {/* City Life (NPCs / Traffic) Toggle */}
@@ -1049,24 +1204,48 @@ export default function App() {
           )}
         </div>
 
-        {/* TOP-RIGHT: Crisp Kill Feed */}
+        {/* TOP-RIGHT: Crisp Kill Feed (shifted below mobile utility buttons) */}
         {killFeed.length > 0 && (
-          <div className="fixed top-3 right-3 sm:top-4 sm:right-4 flex flex-col items-end gap-1.5">
+          <div
+            className="fixed flex flex-col items-end gap-1.5"
+            style={{
+              top: isTouchDevice
+                ? 'max(3.75rem, calc(env(safe-area-inset-top) + 3rem))'
+                : 'max(0.75rem, env(safe-area-inset-top))',
+              right: 'max(0.75rem, env(safe-area-inset-right))',
+            }}
+          >
             {killFeed.map((item) => (
               <div
                 key={item.id}
-                className="flex items-center gap-1.5 border-r-3 border-amber-400 border-y border-l border-white/15 bg-slate-950/85 px-2.5 py-1 text-[11px] font-tactical shadow-lg"
+                className="flex items-center gap-1.5 border-r-3 border-amber-400 border-y border-l border-white/15 bg-slate-950/85 px-2 py-0.5 sm:px-2.5 sm:py-1 text-[10px] sm:text-[11px] font-tactical shadow-lg"
               >
                 <span className="font-bold text-amber-300">{item.killer}</span>
-                <span className="text-slate-400 text-[10px]">[{item.weapon}]</span>
+                <span className="text-slate-400 text-[9px] sm:text-[10px]">[{item.weapon}]</span>
                 {item.headshot && (
-                  <span className="bg-rose-500/25 border border-rose-400/60 px-1 text-[9px] font-display font-black uppercase text-rose-300">
-                    HEADSHOT
+                  <span className="bg-rose-500/25 border border-rose-400/60 px-1 text-[8px] sm:text-[9px] font-display font-black uppercase text-rose-300">
+                    HS
                   </span>
                 )}
                 <span className="font-bold text-white">{item.victim}</span>
               </div>
             ))}
+          </div>
+        )}
+
+        {/* Subtle Portrait Rotate-to-Landscape Hint (dismissible) */}
+        {isTouchDevice && isPortrait && !hideRotateHint && (
+          <div className="pointer-events-auto fixed top-16 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 rounded-full border border-amber-400/50 bg-slate-950/90 backdrop-blur-sm px-3.5 py-1.5 text-[10px] font-tactical font-bold uppercase tracking-wider text-amber-200 shadow-xl">
+            <Smartphone className="w-3.5 h-3.5 rotate-90 text-amber-400" />
+            <span>Rotate phone for best FPS view</span>
+            <button
+              type="button"
+              onClick={() => setHideRotateHint(true)}
+              aria-label="Dismiss hint"
+              className="ml-1 text-slate-400 hover:text-white"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
@@ -1132,23 +1311,32 @@ export default function App() {
           )}
 
         {/* CONTEXTUAL PROMPTS / PICKUP NOTICES */}
-        <div className="fixed bottom-32 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5">
+        <div
+          className="fixed left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5"
+          style={{
+            bottom: isTouchDevice
+              ? 'max(6.75rem, calc(env(safe-area-inset-bottom) + 6.5rem))'
+              : '8rem',
+          }}
+        >
           {combatHud.pickupNotice && (
-            <div className="border border-amber-400/70 bg-slate-950/90 px-3 py-1 font-display text-[11px] font-bold tracking-wider uppercase text-amber-300 shadow-lg">
+            <div className="border border-amber-400/70 bg-slate-950/90 px-3 py-1 font-display text-[10px] sm:text-[11px] font-bold tracking-wider uppercase text-amber-300 shadow-lg">
               {combatHud.pickupNotice}
             </div>
           )}
 
           {gameMode !== 'zombie' && extraHud.isDriving && (
-            <div className="flex items-center gap-2 border border-amber-400/60 bg-slate-950/90 px-3 py-1 text-xs font-tactical font-bold uppercase tracking-wider text-amber-200 shadow-lg">
+            <div className="flex items-center gap-2 border border-amber-400/60 bg-slate-950/90 px-3 py-1 text-[10px] sm:text-xs font-tactical font-bold uppercase tracking-wider text-amber-200 shadow-lg">
               <Car className="w-3.5 h-3.5 text-amber-400" />
               <span>
-                Driving ({Math.round(extraHud.drivingSpeed)} m/s) · Space Drift · [H] Horn · [F] Exit
+                {isTouchDevice
+                  ? `${Math.round(extraHud.drivingSpeed)} m/s`
+                  : `Driving (${Math.round(extraHud.drivingSpeed)} m/s) · Space Drift · [H] Horn · [F] Exit`}
               </span>
             </div>
           )}
 
-          {gameMode !== 'zombie' && !extraHud.isDriving && extraHud.nearVehicleKind && (
+          {!isTouchDevice && gameMode !== 'zombie' && !extraHud.isDriving && extraHud.nearVehicleKind && (
             <div className="flex items-center gap-1.5 border border-cyan-400/60 bg-slate-950/90 px-3 py-1 text-xs font-tactical font-bold uppercase tracking-wider text-cyan-200 shadow-lg">
               <Car className="w-3.5 h-3.5 text-cyan-400" />
               <span>Press [F] to Drive {extraHud.nearVehicleKind}</span>
@@ -1156,9 +1344,17 @@ export default function App() {
           )}
 
           {!extraHud.isDriving && combatHud.nearSupplyStation && (
-            <div className="border border-emerald-400/60 bg-slate-950/90 px-3 py-1 text-xs font-tactical font-bold uppercase tracking-wider text-emerald-300 shadow-lg">
-              Supply Station · Press [E] to Swap Loadout
-            </div>
+            <button
+              type="button"
+              onClick={() => isTouchDevice && viewportRef.current?.touchInteract()}
+              className={`border border-emerald-400/70 bg-slate-950/90 px-3 py-1 text-[10px] sm:text-xs font-tactical font-bold uppercase tracking-wider text-emerald-300 shadow-lg ${
+                isTouchDevice ? 'pointer-events-auto rounded-full active:scale-95' : ''
+              }`}
+            >
+              {isTouchDevice
+                ? 'Tap: Supply Station (Swap Loadout)'
+                : 'Supply Station · Press [E] to Swap Loadout'}
+            </button>
           )}
 
           {combatHud.emoteActive && (
@@ -1185,20 +1381,25 @@ export default function App() {
         )}
 
         {/* BOTTOM-CENTER: Thin Horizontal HP Bar + 3 Compact Weapon Slots */}
-        <div className="fixed bottom-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 w-[290px] sm:w-[390px]">
+        <div
+          className={`fixed left-1/2 -translate-x-1/2 flex flex-col items-center gap-1 ${
+            isTouchDevice ? 'w-[228px] sm:w-[330px]' : 'w-[290px] sm:w-[390px]'
+          }`}
+          style={{ bottom: 'max(0.6rem, env(safe-area-inset-bottom))' }}
+        >
           {/* Thin HP Bar */}
-          <div className="w-full border border-white/20 bg-slate-950/88 px-2.5 py-1 shadow-lg">
-            <div className="flex items-center justify-between text-[11px] font-display font-bold mb-1">
+          <div className="w-full border border-white/20 bg-slate-950/82 backdrop-blur-sm px-2 py-0.5 sm:px-2.5 sm:py-1 shadow-lg">
+            <div className="flex items-center justify-between text-[10px] sm:text-[11px] font-display font-bold mb-0.5">
               <span className={isCriticalHp ? 'text-rose-400 animate-pulse' : 'text-white'}>
                 HP {healthPct}/100
               </span>
               {combatHud.isReloading && (
-                <span className="text-[10px] tracking-widest uppercase text-amber-300 animate-pulse">
+                <span className="text-[9px] sm:text-[10px] tracking-widest uppercase text-amber-300 animate-pulse">
                   Reloading...
                 </span>
               )}
             </div>
-            <div className="h-2 w-full bg-slate-800 overflow-hidden">
+            <div className="h-1.5 sm:h-2 w-full bg-slate-800 overflow-hidden">
               <div
                 className={`h-full transition-all duration-100 ${
                   isCriticalHp
@@ -1211,7 +1412,7 @@ export default function App() {
           </div>
 
           {/* 3 Compact Weapon Slots */}
-          <div className="pointer-events-auto grid grid-cols-3 gap-1.5 w-full">
+          <div className="pointer-events-auto grid grid-cols-3 gap-1 w-full">
             {combatHud.slots.map((slot, idx) => {
               const slotIdx = idx as 0 | 1 | 2;
               const isActive = combatHud.activeSlot === slotIdx;
@@ -1221,24 +1422,24 @@ export default function App() {
                   key={`${slot.id}-${idx}`}
                   type="button"
                   onClick={() => viewportRef.current?.selectSlot(slotIdx)}
-                  className={`flex flex-col justify-between px-2 py-1.5 text-left border transition-all ${
+                  className={`flex flex-col justify-between px-1.5 py-1 sm:px-2 sm:py-1.5 text-left border backdrop-blur-sm transition-all ${
                     isActive
-                      ? 'border-amber-400 bg-slate-900/95 shadow-[0_0_16px_rgba(255,153,0,0.45)]'
-                      : 'border-white/15 bg-slate-950/85 text-slate-300 hover:border-white/35'
+                      ? 'border-amber-400 bg-slate-900/92 shadow-[0_0_12px_rgba(255,153,0,0.4)]'
+                      : 'border-white/15 bg-slate-950/78 text-slate-300 hover:border-white/35'
                   }`}
                 >
                   <div className="flex items-center justify-between w-full">
                     <span
-                      className={`font-display text-[10px] font-black ${
+                      className={`font-display text-[9px] sm:text-[10px] font-black truncate ${
                         isActive ? 'text-amber-300' : 'text-slate-400'
                       }`}
                     >
-                      [{idx + 1}] {slot.shortName}
+                      {isTouchDevice ? slot.shortName : `[${idx + 1}] ${slot.shortName}`}
                     </span>
                   </div>
-                  <div className="font-mono-num text-xs font-bold text-white mt-0.5">
+                  <div className="font-mono-num text-[11px] sm:text-xs font-bold text-white leading-tight">
                     {slot.magAmmo}
-                    <span className="text-[10px] text-slate-400">
+                    <span className="text-[9px] sm:text-[10px] text-slate-400">
                       /{isInfinite ? '∞' : slot.reserveAmmo}
                     </span>
                   </div>
@@ -1283,6 +1484,7 @@ export default function App() {
             gameMode={gameMode}
             flashlightOn={extraHud.flashlightOn}
             isAds={combatHud.isAds}
+            grenades={combatHud.grenades}
             glooCharges={combatHud.glooCharges}
             nearVehicle={extraHud.nearVehicleKind !== null}
             isDriving={extraHud.isDriving}
